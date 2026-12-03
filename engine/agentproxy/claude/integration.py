@@ -8,10 +8,11 @@ from dataclasses import dataclass
 
 from .. import VERSION, changelog, paths
 from .. import settings as settings_module
+from .. import skill
 from . import jsonfile
 
 SERVER_NAME = "agentproxy"
-SKILL_NAME = "agentproxy"
+SKILL_NAME = skill.SKILL_NAME
 STATE_FILE = "claude-integration.json"
 CLI_MODULE = "agentproxy.cli"
 HOOK_PATH = "/claude/hooks/user-prompt-submit"
@@ -20,8 +21,8 @@ CLI_TIMEOUT_SECONDS = 25
 TASKKILL = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "taskkill.exe")
 CLI_TIMED_OUT = -2
 SHELL_SAFE_PATH = re.compile(r"^[A-Za-z0-9_./:~+-]+$")
-SKILL_FILES = ("SKILL.md", "rules.md")
-TEMPLATE_DIR = os.path.dirname(os.path.abspath(__file__))
+SKILL_FILES = skill.SKILL_FILES
+TEMPLATE_DIR = skill.TEMPLATE_DIR
 
 
 @dataclass(frozen=True)
@@ -246,39 +247,24 @@ def mcp_installed(env):
 
 
 def render_skill(env, name):
-    with open(os.path.join(TEMPLATE_DIR, name), encoding="utf-8") as stream:
-        text = stream.read()
-    values = {
-        "{{VERSION}}": VERSION, "{{PROXY_PORT}}": str(env.proxy_port), "{{API_PORT}}": str(env.api_port),
-        "{{DATA_DIR}}": env.data_dir, "{{INSTALL_DIR}}": env.install_dir, "{{SKILL_DIR}}": env.skill_dir,
-    }
-    for key, value in values.items():
-        text = text.replace(key, value)
-    return text
+    values = skill.placeholders(env.proxy_port, env.api_port, env.data_dir, env.install_dir, env.skill_dir)
+    return skill.render(TEMPLATE_DIR, name, values)
 
 
 def install_skill(env):
-    texts = {name: render_skill(env, name) for name in SKILL_FILES}
-    for name in reversed(SKILL_FILES):
-        jsonfile.save_text(os.path.join(env.skill_dir, name), texts[name])
+    skill.write(env.skill_dir, {name: render_skill(env, name) for name in SKILL_FILES})
 
 
 def remove_skill(env):
-    if os.path.isdir(env.skill_dir):
-        shutil.rmtree(env.skill_dir)
-        return True
-    return False
+    return skill.remove_dir(env.skill_dir)
 
 
 def skill_current(env):
-    for name in SKILL_FILES:
-        try:
-            with open(os.path.join(env.skill_dir, name), encoding="utf-8") as stream:
-                if stream.read() != render_skill(env, name):
-                    return False
-        except (OSError, ValueError):
-            return False
-    return True
+    try:
+        texts = {name: render_skill(env, name) for name in SKILL_FILES}
+    except (OSError, ValueError):
+        return False
+    return skill.matches(env.skill_dir, texts)
 
 
 def read_state(env):

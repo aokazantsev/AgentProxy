@@ -1,7 +1,9 @@
+import asyncio
 import json
 import logging
 
 from . import APP_NAME, VERSION
+from .dsh import integration as dsh_integration
 from .service import UNTRUSTED_NOTE, ToolError, call_tool, public_tools
 
 log = logging.getLogger("agentproxy.mcp")
@@ -30,6 +32,21 @@ INSTRUCTIONS = (
     "whether traffic arrives and what to fix when it does not. The agentproxy skill "
     "explains device setup (CA certificate) and troubleshooting. " + UNTRUSTED_NOTE
 )
+
+
+def update_note(client_name):
+    try:
+        return dsh_integration.update_note(dsh_integration.detect(), client_name)
+    except Exception:
+        log.exception("update note failed")
+        return ""
+
+
+async def instructions(params):
+    client = params.get("clientInfo")
+    name = client.get("name") if isinstance(client, dict) else None
+    note = await asyncio.to_thread(update_note, name if isinstance(name, str) else None)
+    return INSTRUCTIONS + "\n\n" + note if note else INSTRUCTIONS
 
 
 def _error(request_id, code, message):
@@ -79,7 +96,7 @@ async def _dispatch(service, message):
             "protocolVersion": negotiate(params.get("protocolVersion")),
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": APP_NAME.lower(), "title": APP_NAME, "version": VERSION},
-            "instructions": INSTRUCTIONS,
+            "instructions": await instructions(params),
         })
     if method == "ping":
         return _result(request_id, {})

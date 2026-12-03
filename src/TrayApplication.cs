@@ -12,6 +12,8 @@ namespace AgentProxy
         private const int TooltipLimit = 63;
         private const int ProblemTextLimit = 90;
         private const int BalloonMs = 5000;
+        private const string ClaudeName = "Claude Code";
+        private const string DshName = "DeepSeek Harness";
 
         private static readonly string StatisticsNoticePath = Path.Combine(AppIdentity.DataDirectory, "usage-notice.txt");
         private readonly string installDirectory = Application.StartupPath;
@@ -19,17 +21,21 @@ namespace AgentProxy
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly ToolStripMenuItem stateItem = new ToolStripMenuItem { Enabled = false };
         private readonly ToolStripMenuItem claudeStateItem = new ToolStripMenuItem { Enabled = false };
+        private readonly ToolStripMenuItem dshStateItem = new ToolStripMenuItem { Enabled = false };
         private readonly ToolStripMenuItem monitorItem = new ToolStripMenuItem("Открыть монитор");
         private readonly ToolStripMenuItem claudeItem = new ToolStripMenuItem();
+        private readonly ToolStripMenuItem dshItem = new ToolStripMenuItem();
         private readonly ToolStripMenuItem restartItem = new ToolStripMenuItem("Перезапустить движок");
         private readonly ToolStripMenuItem autostartItem = new ToolStripMenuItem("Запускать при входе в Windows");
         private readonly EngineSupervisor engine;
-        private readonly ClaudeLink claude;
+        private readonly AgentLink claude;
+        private readonly AgentLink dsh;
         private readonly SynchronizationContext ui;
         private EngineState notifiedState = EngineState.Starting;
         private EngineState charlesState = EngineState.Starting;
         private Action balloonClick;
         private bool statisticsNoticePending;
+        private bool dshShown;
 
         public TrayApplication()
         {
@@ -40,7 +46,8 @@ namespace AgentProxy
                 + ", usage statistics " + UsageConsent.IsGiven + ", auto update " + AutoUpdateCheck.IsEnabled);
             ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             engine = new EngineSupervisor(installDirectory);
-            claude = new ClaudeLink(installDirectory);
+            claude = new AgentLink(installDirectory, "claude", "mcp", "skill", "hooks");
+            dsh = new AgentLink(installDirectory, "dsh", "mcp", "skill");
             BuildMenu();
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += (sender, e) =>
@@ -52,10 +59,12 @@ namespace AgentProxy
             tray.Visible = true;
             engine.Changed += (sender, e) => UpdateView();
             claude.Changed += (sender, e) => UpdateView();
+            dsh.Changed += (sender, e) => UpdateView();
             UpdateView();
             statisticsNoticePending = UsageConsent.IsGiven && !File.Exists(StatisticsNoticePath);
             engine.Start();
             claude.Refresh();
+            dsh.Refresh();
             UpdateUsageState();
             Usage.Start();
             UpdateWatcher.Start(version => ui.Post(state => ShowUpdateBalloon(version), null));
@@ -69,6 +78,7 @@ namespace AgentProxy
                 OpenMonitor();
             };
             claudeItem.Click += (sender, e) => ToggleClaude();
+            dshItem.Click += (sender, e) => ToggleDsh();
             restartItem.Click += (sender, e) =>
             {
                 Usage.Hit("menu.engine_restart");
@@ -78,9 +88,11 @@ namespace AgentProxy
             autostartItem.Click += (sender, e) => ToggleAutostart();
             menu.Items.Add(stateItem);
             menu.Items.Add(claudeStateItem);
+            menu.Items.Add(dshStateItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(monitorItem);
             menu.Items.Add(claudeItem);
+            menu.Items.Add(dshItem);
             menu.Items.Add(restartItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Настройки…", null, (sender, e) =>
@@ -110,7 +122,18 @@ namespace AgentProxy
                 Usage.Hit("menu.exit");
                 Quit();
             }));
-            menu.Opening += (sender, e) => autostartItem.Checked = Autostart.IsEnabled();
+            menu.Opening += (sender, e) =>
+            {
+                autostartItem.Checked = Autostart.IsEnabled();
+                if (!dshShown &&!dsh.IsBusy && Directory.Exists(DshHome())) dsh.Refresh();
+            };
+        }
+
+        private static string DshHome()
+        {
+            string configured = Environment.GetEnvironmentVariable("DSH_HOME");
+            if (!string.IsNullOrEmpty(configured)) return configured;
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dsh");
         }
 
         private void UpdateView()
@@ -119,9 +142,15 @@ namespace AgentProxy
             EngineSettings settings = engine.Settings ?? EngineSettings.Load();
             string line = StateText(state, settings);
             stateItem.Text = AppIdentity.Name + " " + AppIdentity.Version + " — " + line;
-            claudeStateItem.Text = ClaudeText();
-            claudeItem.Text = ClaudeActionText();
+            claudeStateItem.Text = LinkText(claude, ClaudeName);
+            claudeItem.Text = LinkActionText(claude, ClaudeName);
             claudeItem.Enabled = !claude.IsBusy;
+            dshShown = dsh.Installed == true || (dsh.Installed == false && dsh.Present) || dsh.LastProblem != null;
+            dshStateItem.Visible = dshShown;
+            dshItem.Visible = dshShown;
+            dshStateItem.Text = LinkText(dsh, DshName);
+            dshItem.Text = LinkActionText(dsh, DshName);
+            dshItem.Enabled = !dsh.IsBusy;
             monitorItem.Enabled = state == EngineState.Running || state == EngineState.ProxyNotListening
                 || state == EngineState.PausedForCharles;
             tray.Icon = TrayIcons.For(state);
@@ -139,6 +168,7 @@ namespace AgentProxy
             Usage.SetState("verify_upstream", settings.VerifyUpstream);
             Usage.SetState("yield_to_charles", settings.YieldToCharles);
             if (claude.Installed != null) Usage.SetState("claude_code", claude.Installed == true && claude.Complete);
+            if (dsh.Installed != null) Usage.SetState("deepseek_harness", dsh.Installed == true && dsh.Complete);
             EngineStatus status = engine.LastStatus;
             if (status == null) return;
             Usage.SetState("rules", status.Rules);
@@ -223,20 +253,21 @@ namespace AgentProxy
             return detail ?? state.ToString();
         }
 
-        private string ClaudeActionText()
+        private static string LinkActionText(AgentLink link, string name)
         {
-            if (claude.Installed != true) return "Подключить к Claude Code";
-            return claude.Complete ? "Отключить от Claude Code" : "Переподключить к Claude Code";
+            if (link.Installed != true) return "Подключить к " + name;
+            return link.Complete || !link.Present ? "Отключить от " + name : "Переподключить к " + name;
         }
 
-        private string ClaudeText()
+        private static string LinkText(AgentLink link, string name)
         {
-            if (claude.IsBusy) return "Claude Code: обновляю интеграцию…";
-            if (claude.LastProblem != null) return "Claude Code: ошибка — " + Shorten(claude.LastProblem, ProblemTextLimit);
-            if (claude.Installed == null) return "Claude Code: проверяю…";
-            if (claude.Installed == false) return "Claude Code: не подключён";
-            if (!claude.Complete) return "Claude Code: подключён не полностью — переподключи";
-            return "Claude Code: подключён";
+            if (link.IsBusy) return name + ": обновляю интеграцию…";
+            if (link.LastProblem != null) return name + ": ошибка — " + Shorten(link.LastProblem, ProblemTextLimit);
+            if (link.Installed == null) return name + ": проверяю…";
+            if (link.Installed == false) return name + ": не подключён";
+            if (!link.Present) return name + ": не найден — переустанови его или отключи";
+            if (!link.Complete) return name + ": подключён не полностью — переподключи";
+            return name + ": подключён";
         }
 
         private static string Shorten(string text, int limit)
@@ -295,11 +326,26 @@ namespace AgentProxy
             }
         }
 
+        private void ToggleDsh()
+        {
+            if (dsh.Installed == true && (dsh.Complete || !dsh.Present))
+            {
+                Usage.Hit("menu.dsh_disconnect");
+                dsh.Uninstall();
+            }
+            else
+            {
+                Usage.Hit("menu.dsh_connect");
+                dsh.Install();
+            }
+        }
+
         private void OnSettingsSaved()
         {
             charlesState = EngineState.Starting;
             engine.Restart();
             claude.Refresh();
+            dsh.Refresh();
         }
 
         private void ToggleAutostart()

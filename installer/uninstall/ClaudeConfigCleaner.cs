@@ -53,7 +53,14 @@ namespace AgentProxy
         private void RemoveSkill()
         {
             string folder = Path.Combine(claudeDirectory, "skills", ServerName);
-            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+            if (!Directory.Exists(folder)) return;
+            if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return;
+            foreach (string name in new[] { "SKILL.md", "rules.md" })
+            {
+                string file = Path.Combine(folder, name);
+                if (File.Exists(file)) File.Delete(file);
+            }
+            if (Directory.GetFileSystemEntries(folder).Length == 0) Directory.Delete(folder);
         }
 
         private void RemoveHooks()

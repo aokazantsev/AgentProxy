@@ -64,6 +64,7 @@ namespace AgentProxy.Tests
                 Run("json writer keeps doubles and refuses dates", JsonWriterNumbersAndDates);
                 Run("json writer round trip", JsonWriterRoundTrip);
                 Run("cleaner removes only our entries", CleanerRemovesOnlyOurs);
+                Run("dsh cleaner removes only our block", DshCleanerRemovesOnlyOurs);
                 Run("engine starts with tray start info and stops by token", EngineStartsWithTrayStartInfo);
                 Run("usage counters round trip", UsageCountersRoundTrip);
                 Run("usage packet shape", UsagePacketShape);
@@ -1036,6 +1037,71 @@ namespace AgentProxy.Tests
             True(written.Contains("\"т\\\"x\\\\\""), "non-ascii kept, escapes kept: " + written);
         }
 
+        private static void DshCleanerRemovesOnlyOurs()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "AgentProxyDshCleaner-" + Guid.NewGuid().ToString("N"));
+            string skill = Path.Combine(root, "skills", "agentproxy");
+            Directory.CreateDirectory(skill);
+            File.WriteAllText(Path.Combine(skill, "SKILL.md"), "x");
+            string patch = Path.Combine(root, "cordis.patch.yml");
+            const string user = "# mine\n- id: ui-chat\n  config:\n    transcriptView: standard\n";
+            File.WriteAllText(patch, user + "# >>> AgentProxy: managed\n- insert:\n    - id: agentproxy-mcp\n# <<< AgentProxy\n");
+            string onlyOurs = Path.Combine(root, "second");
+            Directory.CreateDirectory(onlyOurs);
+            File.WriteAllText(Path.Combine(onlyOurs, "cordis.patch.yml"), "# header\n# >>> AgentProxy\n- insert: []\n# <<< AgentProxy\n");
+            string broken = Path.Combine(root, "third");
+            Directory.CreateDirectory(broken);
+            File.WriteAllText(Path.Combine(broken, "cordis.patch.yml"), "# <<< AgentProxy\n# >>> AgentProxy\n");
+            try
+            {
+                Equal<string>(null, new DshConfigCleaner(root).Clean(), "no problems");
+                True(!Directory.Exists(skill), "skill removed");
+                Equal(user, File.ReadAllText(patch), "user entries kept");
+                Equal<string>(null, new DshConfigCleaner(onlyOurs).Clean(), "only ours");
+                Equal("# header\n[]\n", File.ReadAllText(Path.Combine(onlyOurs, "cordis.patch.yml")), "empty list left");
+                True(new DshConfigCleaner(broken).Clean() != null, "broken marks reported");
+                Equal("# <<< AgentProxy\n# >>> AgentProxy\n", File.ReadAllText(Path.Combine(broken, "cordis.patch.yml")), "broken untouched");
+                Equal<string>(null, new DshConfigCleaner(Path.Combine(root, "absent")).Clean(), "absent home");
+                string kept = Path.Combine(root, "kept");
+                string keptSkill = Path.Combine(kept, "skills", "agentproxy");
+                Directory.CreateDirectory(keptSkill);
+                File.WriteAllText(Path.Combine(keptSkill, "SKILL.md"), "x");
+                File.WriteAllText(Path.Combine(keptSkill, "notes.md"), "mine");
+                Equal<string>(null, new DshConfigCleaner(kept).Clean(), "foreign file");
+                True(File.Exists(Path.Combine(keptSkill, "notes.md")) && !File.Exists(Path.Combine(keptSkill, "SKILL.md")), "foreign file kept");
+                string state = Path.Combine(root, "state.json");
+                File.WriteAllText(state, "{\n  \"version\": \"1.8\",\n  \"dsh_home\": \"C:\\\\Users\\\\\\u0430\\\\.dsh\"\n}\n");
+                Equal("C:\\Users\\\u0430\\.dsh", DshConfigCleaner.RecordedHome(state), "recorded home");
+                Equal<string>(null, DshConfigCleaner.RecordedHome(Path.Combine(root, "none.json")), "no state");
+                string remembered = Path.Combine(root, "remembered");
+                string configured = Path.Combine(root, "configured");
+                foreach (string home in new[] { remembered, configured })
+                {
+                    Directory.CreateDirectory(Path.Combine(home, "skills", "agentproxy"));
+                    File.WriteAllText(Path.Combine(home, "skills", "agentproxy", "SKILL.md"), "x");
+                }
+                File.WriteAllText(state, "{\"dsh_home\": \"" + remembered.Replace("\\", "\\\\") + "\"}");
+                string saved = Environment.GetEnvironmentVariable("DSH_HOME");
+                Environment.SetEnvironmentVariable("DSH_HOME", configured);
+                try
+                {
+                    Equal<string>(null, DshConfigCleaner.ForCurrentUser(state).Clean(), "remembered home cleaned");
+                    True(!Directory.Exists(Path.Combine(remembered, "skills", "agentproxy")), "remembered skill removed");
+                    True(Directory.Exists(Path.Combine(configured, "skills", "agentproxy")), "configured home untouched");
+                    Equal<string>(null, DshConfigCleaner.ForCurrentUser(Path.Combine(root, "none.json")).Clean(), "configured home cleaned");
+                    True(!Directory.Exists(Path.Combine(configured, "skills", "agentproxy")), "configured skill removed");
+                }
+                finally
+                {
+                    Environment.SetEnvironmentVariable("DSH_HOME", saved);
+                }
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        }
+
         private static void CleanerRemovesOnlyOurs()
         {
             string root = Path.Combine(Path.GetTempPath(), "AgentProxyCleaner-" + Guid.NewGuid().ToString("N"));
@@ -1043,6 +1109,10 @@ namespace AgentProxy.Tests
             Directory.CreateDirectory(Path.Combine(claudeDir, "skills", "agentproxy"));
             File.WriteAllText(Path.Combine(claudeDir, "skills", "agentproxy", "SKILL.md"), "x");
             File.WriteAllText(Path.Combine(claudeDir, "skills", "agentproxy", "rules.md"), "y");
+            string otherClaude = Path.Combine(root, "other");
+            Directory.CreateDirectory(Path.Combine(otherClaude, "skills", "agentproxy"));
+            File.WriteAllText(Path.Combine(otherClaude, "skills", "agentproxy", "SKILL.md"), "x");
+            File.WriteAllText(Path.Combine(otherClaude, "skills", "agentproxy", "notes.md"), "mine");
             File.WriteAllText(Path.Combine(claudeDir, "settings.json"),
                 "{\"model\": \"opus\", \"hooks\": {\"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"mine.py\"}]},"
                 + " {\"hooks\": [{\"type\": \"command\", \"command\": \"C:/x/python.exe -I -m agentproxy.cli hook session-start\"}]}],"
@@ -1053,6 +1123,9 @@ namespace AgentProxy.Tests
             {
                 Equal<string>(null, new ClaudeConfigCleaner(claudeDir, claudeJson).Clean(), "no problems");
                 True(!Directory.Exists(Path.Combine(claudeDir, "skills", "agentproxy")), "skill removed");
+                new ClaudeConfigCleaner(otherClaude, Path.Combine(root, "absent.json")).Clean();
+                True(File.Exists(Path.Combine(otherClaude, "skills", "agentproxy", "notes.md"))
+                    && !File.Exists(Path.Combine(otherClaude, "skills", "agentproxy", "SKILL.md")), "foreign file kept");
                 var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
                 string settings = serializer.Serialize(serializer.DeserializeObject(File.ReadAllText(Path.Combine(claudeDir, "settings.json"))));
                 Equal("{\"model\":\"opus\",\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"mine.py\"}]}]}}", settings, "settings");

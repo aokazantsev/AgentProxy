@@ -335,7 +335,8 @@ def _nullable(properties):
 
 RULES_REFERENCE = ("Before the first add_rule or update_rule of a task and when a rule did not apply, read rules.md "
                    "of the agentproxy skill (~/.claude/skills/agentproxy/rules.md, or skills/agentproxy under "
-                   "CLAUDE_CONFIG_DIR): conditions, encodings, CORS, limits, notes on flows.")
+                   "CLAUDE_CONFIG_DIR; in DeepSeek Harness ~/.dsh/skills/agentproxy/rules.md, or skills/agentproxy "
+                   "under DSH_HOME): conditions, encodings, CORS, limits, notes on flows.")
 
 RULE_NOTE = ("Rules apply to new requests at once, survive engine restarts and stay until deleted: delete or "
              "disable them when the task is done. Every flow lists the rules applied to it in its rules field.")

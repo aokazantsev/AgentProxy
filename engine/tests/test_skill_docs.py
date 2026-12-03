@@ -6,7 +6,7 @@ from agentproxy.claude import integration
 from agentproxy.service import FLOW_KINDS, RULE_PROPERTIES, RULES_REFERENCE, TOOLS
 
 ENGINE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agentproxy")
-CLAUDE_DIR = os.path.join(ENGINE_DIR, "claude")
+CLAUDE_DIR = os.path.join(ENGINE_DIR, "skill")
 SKILL_MAX_CHARS = 10100
 RULES_MAX_CHARS = 14300
 COPY_WINDOW_WORDS = 6

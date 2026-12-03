@@ -9,9 +9,10 @@ namespace AgentProxy
     {
         public const string ResetSettingsKey = "resetSettings";
         public const string ClaudeKey = "claude";
+        public const string DshKey = "dsh";
 
         public const string Intro =
-            "Прокси-сниффер HTTP(S) вместо Charles. Запросы телефона, эмулятора или браузера записываются, а Claude "
+            "Прокси-сниффер HTTP(S) вместо Charles. Запросы телефона, эмулятора или браузера записываются, а агент (Claude Code, DeepSeek Harness) "
             + "читает их, ждёт нужные и подменяет ответы правилами (map local, rewrite) сам через MCP-сервер agentproxy. Ставится в папку пользователя, права администратора не нужны.";
 
         public static string Notice()
@@ -25,6 +26,53 @@ namespace AgentProxy
         }
 
         public static List<SetupOption> Options()
+        {
+            List<SetupOption> options = BaseOptions();
+            options.Insert(1, DshOption());
+            return options;
+        }
+
+        private static SetupOption DshOption()
+        {
+            bool found = DshFound();
+            return new SetupOption
+            {
+                Key = DshKey,
+                Text = "Подключить к DeepSeek Harness",
+                Hint = found
+                    ? "MCP-сервер agentproxy и скилл agentproxy для всех профилей DeepSeek Harness, в том числе без окна. "
+                        + "Чужие записи и настройки не трогаются."
+                    : "DeepSeek Harness не найден (нет папки ~/.dsh или DSH_HOME). Запусти его один раз — пункт подключения появится в трее.",
+                DetailsTitle = "Что и куда пишется",
+                Details = "• ~/.dsh/cordis.patch.yml — блок между строками «# >>> AgentProxy» и «# <<< AgentProxy»: "
+                    + "клиент MCP agentproxy (адрес http://127.0.0.1:<порт API>/mcp); остальное содержимое файла остаётся как было;\n"
+                    + "• ~/.dsh/skills/agentproxy/ — SKILL.md и rules.md, инструкция для агента.\n"
+                    + "Если задан DSH_HOME — вместо ~/.dsh его папка. Снять — пункт трея «Отключить от DeepSeek Harness» или удаление программы.",
+                Checked = found && DshWanted(),
+                Enabled = found
+            };
+        }
+
+        private static readonly string DshStateFile = Path.Combine(AppIdentity.DataDirectory, "dsh-integration.json");
+
+        private static string DshHome()
+        {
+            string configured = Environment.GetEnvironmentVariable("DSH_HOME");
+            if (!string.IsNullOrEmpty(configured)) return configured;
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dsh");
+        }
+
+        private static bool DshFound()
+        {
+            return Directory.Exists(DshHome());
+        }
+
+        private static bool DshWanted()
+        {
+            return !InstallTarget.IsUpdate() || File.Exists(DshStateFile);
+        }
+
+        private static List<SetupOption> BaseOptions()
         {
             return new List<SetupOption>
             {
@@ -74,7 +122,7 @@ namespace AgentProxy
                 {
                     Key = UsageConsent.OptionKey,
                     Text = "Отправлять автору анонимную статистику использования",
-                    Hint = "Помогает понять, сколько людей пользуется программой и какие инструменты нужны Claude. Без имён, путей, "
+                    Hint = "Помогает понять, сколько людей пользуется программой и какие инструменты нужны агенту. Без имён, путей, "
                         + "адресов и содержимого запросов. Выключить можно и потом — в настройках программы.",
                     DetailsTitle = "Что уходит в статистике",
                     Details = "Раз в час, пока программа запущена, на aokazantsev.ru (сервер в России) уходят счётчики за текущие и неотправленные прошлые сутки (до недели):\n"
@@ -82,9 +130,9 @@ namespace AgentProxy
                         + "• версия программы и Windows;\n"
                         + "• сколько раз за сутки программа запускалась и сама находила новую версию, сколько раз ты пользовался "
                         + "пунктами меню, значком в трее, настройками и обновлением;\n"
-                        + "• сколько раз за сутки Claude вызывал каждый инструмент MCP — только имя инструмента и число;\n"
+                        + "• сколько раз за сутки агент вызывал каждый инструмент MCP — только имя инструмента и число;\n"
                         + "• текущие настройки и состояние: работает ли движок, проверяются ли сертификаты серверов, выключается ли "
-                        + "прокси на время Charles, подключён ли Claude Code, включены ли автозапуск, проверка обновлений и отчёты о сбоях, сколько правил подмены и "
+                        + "прокси на время Charles, подключены ли Claude Code и DeepSeek Harness, включены ли автозапуск, проверка обновлений и отчёты о сбоях, сколько правил подмены и "
                         + "сколько из них включено.\n"
                         + "Запросы, ответы, адреса, хосты, заголовки, тела, содержимое правил, имена пользователя и компьютера, пути "
                         + "в статистику не попадают никогда, IP-адрес сервер не хранит. Статистика хранится 400 суток, дальше — "
@@ -190,6 +238,25 @@ namespace AgentProxy
             else if (wanted)
             {
                 notes.Add("Claude Code подключён: MCP-сервер agentproxy, скилл и хуки. Уже открытые сессии Claude Code увидят MCP-сервер после перезапуска.");
+            }
+            if (!DshFound())
+            {
+                if (request.Has(DshKey)) SetupLog.Append("dsh install skipped: DeepSeek Harness not found");
+                return;
+            }
+            if (!request.Has(DshKey) && !File.Exists(DshStateFile)) return;
+            report(90, "DeepSeek Harness…");
+            bool dshWanted = request.Has(DshKey);
+            EngineCliResult dsh = EngineCli.Run(request.TargetDirectory, "dsh " + (dshWanted ? "install" : "uninstall"));
+            SetupLog.Append("dsh " + (dshWanted ? "install" : "uninstall") + ": " + dsh.Describe());
+            if (!dsh.Succeeded)
+            {
+                notes.Add("DeepSeek Harness: " + (dshWanted ? "подключить" : "отключить") + " не удалось (" + dsh.Describe()
+                    + "). Это можно сделать из меню трея.");
+            }
+            else if (dshWanted)
+            {
+                notes.Add("DeepSeek Harness подключён: MCP-сервер agentproxy и скилл. Перезапусти DeepSeek Harness, чтобы он увидел MCP-сервер.");
             }
         }
 

@@ -1,2 +1,2 @@
-VERSION = "1.7"
+VERSION = "1.9"
 APP_NAME = "AgentProxy"

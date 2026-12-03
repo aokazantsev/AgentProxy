@@ -4,22 +4,28 @@ using System.Threading;
 
 namespace AgentProxy
 {
-    internal sealed class ClaudeLink
+    internal sealed class AgentLink
     {
         private readonly string installDirectory;
+        private readonly string command;
+        private readonly string[] parts;
         private readonly SynchronizationContext ui;
         private bool busy;
         private string pending;
 
         public bool? Installed { get; private set; }
         public bool Complete { get; private set; }
+        public bool Present { get; private set; }
         public string LastProblem { get; private set; }
 
         public event EventHandler Changed;
 
-        public ClaudeLink(string installDirectory)
+        public AgentLink(string installDirectory, string command, params string[] parts)
         {
             this.installDirectory = installDirectory;
+            this.command = command;
+            this.parts = parts;
+            Present = true;
             ui = SynchronizationContext.Current;
         }
 
@@ -30,17 +36,17 @@ namespace AgentProxy
 
         public void Refresh()
         {
-            Run("claude refresh");
+            Run(command + " refresh");
         }
 
         public void Install()
         {
-            Run("claude install");
+            Run(command + " install");
         }
 
         public void Uninstall()
         {
-            Run("claude uninstall");
+            Run(command + " uninstall");
         }
 
         private void Run(string arguments)
@@ -56,7 +62,7 @@ namespace AgentProxy
             {
                 EngineCliResult result = EngineCli.Run(installDirectory, arguments);
                 AppLog.Append("agentproxy " + arguments + ": " + result.Describe());
-                EngineCliResult status = EngineCli.Run(installDirectory, "claude status");
+                EngineCliResult status = EngineCli.Run(installDirectory, command + " status");
                 ui.Post(ignored => Apply(result, status), null);
             });
         }
@@ -69,7 +75,11 @@ namespace AgentProxy
             if (data != null)
             {
                 Installed = Flag(data, "installed");
-                Complete = Flag(data, "mcp") && Flag(data, "skill") && Flag(data, "hooks");
+                bool complete = true;
+                foreach (string part in parts) complete = complete && Flag(data, part);
+                Complete = complete;
+                object present;
+                Present = !data.TryGetValue("present", out present) || !(present is bool) || (bool)present;
             }
             Notify();
             if (pending == null) return;

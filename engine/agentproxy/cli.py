@@ -7,6 +7,7 @@ import time
 from . import VERSION, logs, paths
 from .claude import hooks, integration
 from .claude.jsonfile import JsonFileError
+from .dsh import integration as dsh_integration
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -49,7 +50,7 @@ def command_status(args):
         time.sleep(WAIT_POLL_SECONDS)
         status = hooks.fetch_status(env)
     emit({"version": VERSION, "engine": status, "running": is_running(status), "paused": proxy_field(status, "paused"),
-          "claude": integration.status(env)})
+          "claude": integration.status(env), "dsh": dsh_integration.status(dsh_integration.detect())})
     return EXIT_OK if is_up(status) else EXIT_FAILED
 
 
@@ -74,6 +75,27 @@ def command_claude(args):
     return EXIT_OK
 
 
+def command_dsh(args):
+    env = dsh_integration.detect()
+    log = logging.getLogger("agentproxy.cli")
+    try:
+        if args.action == "install":
+            result = dsh_integration.install(env)
+        elif args.action == "uninstall":
+            result = dsh_integration.uninstall(env)
+        elif args.action == "refresh":
+            result = {"result": dsh_integration.refresh(env)}
+        else:
+            result = dsh_integration.status(env)
+    except (JsonFileError, OSError, ValueError) as error:
+        log.error("dsh %s failed: %s", args.action, error)
+        emit({"error": str(error)})
+        return EXIT_FAILED
+    log.info("dsh %s: %s", args.action, result)
+    emit(result)
+    return EXIT_OK
+
+
 def command_hook(args):
     env = integration.detect(use_cli=False)
     hook_input = read_hook_input()
@@ -92,17 +114,19 @@ def main(argv=None):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="agentproxy", description="AgentProxy {0}".format(VERSION))
     sub = parser.add_subparsers(dest="command", required=True)
-    status = sub.add_parser("status", help="engine and Claude integration state as JSON")
+    status = sub.add_parser("status", help="engine and agent integrations state as JSON")
     status.add_argument("--wait", type=int, default=0, metavar="SECONDS",
                         help="wait up to SECONDS for the proxy to start listening")
     claude = sub.add_parser("claude", help="Claude Code integration: MCP server, skill, hooks")
     claude.add_argument("action", choices=["install", "uninstall", "refresh", "status"])
     claude.add_argument("--no-cli", action="store_true", help="edit ~/.claude.json directly instead of `claude mcp`")
+    dsh = sub.add_parser("dsh", help="DeepSeek Harness integration: MCP server, skill")
+    dsh.add_argument("action", choices=["install", "uninstall", "refresh", "status"])
     hook = sub.add_parser("hook", help="entry point for Claude Code hooks")
     hook.add_argument("event", choices=["session-start"])
     args = parser.parse_args(argv)
     logs.setup(paths.ensure(paths.data_dir()), file_name="cli.log")
-    handlers = {"status": command_status, "claude": command_claude, "hook": command_hook}
+    handlers = {"status": command_status, "claude": command_claude, "dsh": command_dsh, "hook": command_hook}
     return handlers[args.command](args)
 
 

@@ -202,6 +202,54 @@ def test_save_text_removes_temporary_file_when_replace_fails(tmp_path, monkeypat
     assert os.listdir(str(tmp_path)) == []
 
 
+def test_save_text_retries_a_busy_target(tmp_path, monkeypatch):
+    calls = []
+    real_replace = os.replace
+
+    def busy_twice(source, target):
+        calls.append(target)
+        if len(calls) < 3:
+            raise PermissionError("busy")
+        real_replace(source, target)
+
+    monkeypatch.setattr(os, "replace", busy_twice)
+    monkeypatch.setattr(jsonfile, "REPLACE_PAUSE_SECONDS", 0)
+    jsonfile.save_text(str(tmp_path / "SKILL.md"), "text")
+    assert len(calls) == 3
+    assert (tmp_path / "SKILL.md").read_text(encoding="utf-8") == "text"
+
+
+def test_save_text_gives_up_after_the_retries(tmp_path, monkeypatch):
+    calls = []
+
+    def always_busy(source, target):
+        calls.append(target)
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(os, "replace", always_busy)
+    monkeypatch.setattr(jsonfile, "REPLACE_PAUSE_SECONDS", 0)
+    with pytest.raises(PermissionError):
+        jsonfile.save_text(str(tmp_path / "SKILL.md"), "text")
+    assert len(calls) == jsonfile.REPLACE_ATTEMPTS
+    assert os.listdir(str(tmp_path)) == []
+
+
+def test_remove_skill_keeps_foreign_files_and_links(env, tmp_path):
+    integration.install_skill(env)
+    with open(os.path.join(env.skill_dir, "notes.md"), "w", encoding="utf-8") as stream:
+        stream.write("mine")
+    assert integration.remove_skill(env) is True
+    assert sorted(os.listdir(env.skill_dir)) == ["notes.md"]
+    os.remove(os.path.join(env.skill_dir, "notes.md"))
+    os.rmdir(env.skill_dir)
+    target = tmp_path / "linked-skill"
+    target.mkdir()
+    (target / "SKILL.md").write_text("keep", encoding="utf-8")
+    subprocess.run(["cmd", "/c", "mklink", "/J", env.skill_dir, str(target)], check=True, capture_output=True)
+    assert integration.remove_skill(env) is False
+    assert (target / "SKILL.md").read_text(encoding="utf-8") == "keep"
+
+
 def test_save_text_removes_temporary_file_when_write_fails(tmp_path):
     with pytest.raises(UnicodeEncodeError):
         jsonfile.save_text(str(tmp_path / "SKILL.md"), "a\ud800")

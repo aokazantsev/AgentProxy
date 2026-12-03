@@ -1,6 +1,10 @@
 import json
 import os
 import tempfile
+import time
+
+REPLACE_ATTEMPTS = 5
+REPLACE_PAUSE_SECONDS = 0.05
 
 
 class JsonFileError(Exception):
@@ -40,8 +44,19 @@ def save_text(path, text):
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(text)
-        os.replace(temporary, target)
+        _replace(temporary, target)
     except BaseException:
         if os.path.exists(temporary):
             os.remove(temporary)
         raise
+
+
+def _replace(source, target):
+    for attempt in range(REPLACE_ATTEMPTS):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(REPLACE_PAUSE_SECONDS)
