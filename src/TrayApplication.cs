@@ -14,6 +14,7 @@ namespace AgentProxy
         private const int BalloonMs = 5000;
         private const string ClaudeName = "Claude Code";
         private const string DshName = "DeepSeek Harness";
+        private const string OpencodeName = "OpenCode";
 
         private static readonly string StatisticsNoticePath = Path.Combine(AppIdentity.DataDirectory, "usage-notice.txt");
         private readonly string installDirectory = Application.StartupPath;
@@ -22,20 +23,24 @@ namespace AgentProxy
         private readonly ToolStripMenuItem stateItem = new ToolStripMenuItem { Enabled = false };
         private readonly ToolStripMenuItem claudeStateItem = new ToolStripMenuItem { Enabled = false };
         private readonly ToolStripMenuItem dshStateItem = new ToolStripMenuItem { Enabled = false };
+        private readonly ToolStripMenuItem opencodeStateItem = new ToolStripMenuItem { Enabled = false };
         private readonly ToolStripMenuItem monitorItem = new ToolStripMenuItem("Открыть монитор");
         private readonly ToolStripMenuItem claudeItem = new ToolStripMenuItem();
         private readonly ToolStripMenuItem dshItem = new ToolStripMenuItem();
+        private readonly ToolStripMenuItem opencodeItem = new ToolStripMenuItem();
         private readonly ToolStripMenuItem restartItem = new ToolStripMenuItem("Перезапустить движок");
         private readonly ToolStripMenuItem autostartItem = new ToolStripMenuItem("Запускать при входе в Windows");
         private readonly EngineSupervisor engine;
         private readonly AgentLink claude;
         private readonly AgentLink dsh;
+        private readonly AgentLink opencode;
         private readonly SynchronizationContext ui;
         private EngineState notifiedState = EngineState.Starting;
         private EngineState charlesState = EngineState.Starting;
         private Action balloonClick;
         private bool statisticsNoticePending;
         private bool dshShown;
+        private bool opencodeShown;
 
         public TrayApplication()
         {
@@ -48,6 +53,7 @@ namespace AgentProxy
             engine = new EngineSupervisor(installDirectory);
             claude = new AgentLink(installDirectory, "claude", "mcp", "skill", "hooks");
             dsh = new AgentLink(installDirectory, "dsh", "mcp", "skill");
+            opencode = new AgentLink(installDirectory, "opencode", "mcp", "skill");
             BuildMenu();
             tray.ContextMenuStrip = menu;
             tray.DoubleClick += (sender, e) =>
@@ -60,11 +66,13 @@ namespace AgentProxy
             engine.Changed += (sender, e) => UpdateView();
             claude.Changed += (sender, e) => UpdateView();
             dsh.Changed += (sender, e) => UpdateView();
+            opencode.Changed += (sender, e) => UpdateView();
             UpdateView();
             statisticsNoticePending = UsageConsent.IsGiven && !File.Exists(StatisticsNoticePath);
             engine.Start();
             claude.Refresh();
             dsh.Refresh();
+            opencode.Refresh();
             UpdateUsageState();
             Usage.Start();
             UpdateWatcher.Start(version => ui.Post(state => ShowUpdateBalloon(version), null));
@@ -79,6 +87,7 @@ namespace AgentProxy
             };
             claudeItem.Click += (sender, e) => ToggleClaude();
             dshItem.Click += (sender, e) => ToggleDsh();
+            opencodeItem.Click += (sender, e) => ToggleOpencode();
             restartItem.Click += (sender, e) =>
             {
                 Usage.Hit("menu.engine_restart");
@@ -89,10 +98,12 @@ namespace AgentProxy
             menu.Items.Add(stateItem);
             menu.Items.Add(claudeStateItem);
             menu.Items.Add(dshStateItem);
+            menu.Items.Add(opencodeStateItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(monitorItem);
             menu.Items.Add(claudeItem);
             menu.Items.Add(dshItem);
+            menu.Items.Add(opencodeItem);
             menu.Items.Add(restartItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Настройки…", null, (sender, e) =>
@@ -126,6 +137,7 @@ namespace AgentProxy
             {
                 autostartItem.Checked = Autostart.IsEnabled();
                 if (!dshShown &&!dsh.IsBusy && Directory.Exists(DshHome())) dsh.Refresh();
+                if (!opencodeShown && !opencode.IsBusy && Directory.Exists(OpencodeConfigDir())) opencode.Refresh();
             };
         }
 
@@ -134,6 +146,15 @@ namespace AgentProxy
             string configured = Environment.GetEnvironmentVariable("DSH_HOME");
             if (!string.IsNullOrEmpty(configured)) return configured;
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dsh");
+        }
+
+        private static string OpencodeConfigDir()
+        {
+            string configured = Environment.GetEnvironmentVariable("OPENCODE_CONFIG_DIR");
+            if (!string.IsNullOrEmpty(configured)) return configured;
+            string xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+            if (!string.IsNullOrEmpty(xdg)) return Path.Combine(xdg, "opencode");
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "opencode");
         }
 
         private void UpdateView()
@@ -151,6 +172,12 @@ namespace AgentProxy
             dshStateItem.Text = LinkText(dsh, DshName);
             dshItem.Text = LinkActionText(dsh, DshName);
             dshItem.Enabled = !dsh.IsBusy;
+            opencodeShown = opencode.Installed == true || (opencode.Installed == false && opencode.Present) || opencode.LastProblem != null;
+            opencodeStateItem.Visible = opencodeShown;
+            opencodeItem.Visible = opencodeShown;
+            opencodeStateItem.Text = LinkText(opencode, OpencodeName);
+            opencodeItem.Text = LinkActionText(opencode, OpencodeName);
+            opencodeItem.Enabled = !opencode.IsBusy;
             monitorItem.Enabled = state == EngineState.Running || state == EngineState.ProxyNotListening
                 || state == EngineState.PausedForCharles;
             tray.Icon = TrayIcons.For(state);
@@ -169,6 +196,7 @@ namespace AgentProxy
             Usage.SetState("yield_to_charles", settings.YieldToCharles);
             if (claude.Installed != null) Usage.SetState("claude_code", claude.Installed == true && claude.Complete);
             if (dsh.Installed != null) Usage.SetState("deepseek_harness", dsh.Installed == true && dsh.Complete);
+            if (opencode.Installed != null) Usage.SetState("opencode", opencode.Installed == true && opencode.Complete);
             EngineStatus status = engine.LastStatus;
             if (status == null) return;
             Usage.SetState("rules", status.Rules);
@@ -340,12 +368,27 @@ namespace AgentProxy
             }
         }
 
+        private void ToggleOpencode()
+        {
+            if (opencode.Installed == true && (opencode.Complete || !opencode.Present))
+            {
+                Usage.Hit("menu.opencode_disconnect");
+                opencode.Uninstall();
+            }
+            else
+            {
+                Usage.Hit("menu.opencode_connect");
+                opencode.Install();
+            }
+        }
+
         private void OnSettingsSaved()
         {
             charlesState = EngineState.Starting;
             engine.Restart();
             claude.Refresh();
             dsh.Refresh();
+            opencode.Refresh();
         }
 
         private void ToggleAutostart()

@@ -4,6 +4,7 @@ import logging
 
 from . import APP_NAME, VERSION
 from .dsh import integration as dsh_integration
+from .opencode import integration as opencode_integration
 from .service import UNTRUSTED_NOTE, ToolError, call_tool, public_tools
 
 log = logging.getLogger("agentproxy.mcp")
@@ -34,8 +35,13 @@ INSTRUCTIONS = (
 )
 
 
+OPENCODE_CLIENT = "opencode"
+
+
 def update_note(client_name):
     try:
+        if client_name == OPENCODE_CLIENT:
+            return opencode_integration.update_note(opencode_integration.detect(), client_name)
         return dsh_integration.update_note(dsh_integration.detect(), client_name)
     except Exception:
         log.exception("update note failed")

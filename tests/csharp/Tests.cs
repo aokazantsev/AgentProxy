@@ -65,6 +65,7 @@ namespace AgentProxy.Tests
                 Run("json writer round trip", JsonWriterRoundTrip);
                 Run("cleaner removes only our entries", CleanerRemovesOnlyOurs);
                 Run("dsh cleaner removes only our block", DshCleanerRemovesOnlyOurs);
+                Run("opencode cleaner removes only our entries", OpencodeCleanerRemovesOnlyOurs);
                 Run("engine starts with tray start info and stops by token", EngineStartsWithTrayStartInfo);
                 Run("usage counters round trip", UsageCountersRoundTrip);
                 Run("usage packet shape", UsagePacketShape);
@@ -648,6 +649,73 @@ namespace AgentProxy.Tests
             int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
             listener.Stop();
             return port;
+        }
+
+        private static void OpencodeCleanerRemovesOnlyOurs()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "AgentProxyOpencodeCleaner-" + Guid.NewGuid().ToString("N"));
+            string skill = Path.Combine(root, "skills", "agentproxy");
+            Directory.CreateDirectory(skill);
+            File.WriteAllText(Path.Combine(skill, "SKILL.md"), "x");
+            File.WriteAllText(Path.Combine(skill, "rules.md"), "x");
+            string config = Path.Combine(root, "opencode.json");
+            const string user = "{\n  \"model\": \"x\",\n  \"mcp\": {\n    \"servers\": {\n      \"other\": { \"type\": \"remote\" },\n      \"agentproxy\": { \"type\": \"remote\", \"url\": \"http://127.0.0.1:8891/mcp\" }\n    }\n  }\n}\n";
+            File.WriteAllText(config, user);
+            string oursOnly = Path.Combine(root, "ours");
+            Directory.CreateDirectory(oursOnly);
+            File.WriteAllText(Path.Combine(oursOnly, "opencode.json"), "{\"mcp\":{\"servers\":{\"agentproxy\":{\"type\":\"remote\"}}}}");
+            string preexisting = Path.Combine(root, "preexisting");
+            Directory.CreateDirectory(preexisting);
+            File.WriteAllText(Path.Combine(preexisting, "opencode.json"), "{\"mcp\":{\"servers\":{\"agentproxy\":{\"type\":\"remote\"}}}}");
+            try
+            {
+                Equal<string>(null, new OpencodeConfigCleaner(root).Clean(), "no problems");
+                True(!Directory.Exists(skill), "skill removed");
+                string kept = File.ReadAllText(config);
+                True(kept.Contains("\"model\": \"x\"") && kept.Contains("\"other\"") && !kept.Contains("agentproxy"), "ours removed, foreign kept");
+                Equal<string>(null, new OpencodeConfigCleaner(oursOnly, true).Clean(), "ours only");
+                True(!File.Exists(Path.Combine(oursOnly, "opencode.json")), "file we created removed");
+                Equal<string>(null, new OpencodeConfigCleaner(preexisting, false).Clean(), "preexisting empty file");
+                True(File.Exists(Path.Combine(preexisting, "opencode.json")), "file we did not create kept");
+                Equal<string>(null, new OpencodeConfigCleaner(Path.Combine(root, "absent")).Clean(), "absent dir");
+                string keptDir = Path.Combine(root, "kept");
+                string keptSkill = Path.Combine(keptDir, "skills", "agentproxy");
+                Directory.CreateDirectory(keptSkill);
+                File.WriteAllText(Path.Combine(keptSkill, "SKILL.md"), "x");
+                File.WriteAllText(Path.Combine(keptSkill, "notes.md"), "mine");
+                Equal<string>(null, new OpencodeConfigCleaner(keptDir).Clean(), "foreign file");
+                True(File.Exists(Path.Combine(keptSkill, "notes.md")) && !File.Exists(Path.Combine(keptSkill, "SKILL.md")), "foreign file kept");
+                string state = Path.Combine(root, "state.json");
+                File.WriteAllText(state, "{\n  \"version\": \"1.9\",\n  \"config_dir\": \"C:\\\\Users\\\\\\u0430\\\\.config\\\\opencode\"\n}\n");
+                Equal("C:\\Users\\\u0430\\.config\\opencode", OpencodeConfigCleaner.RecordedDirectory(state), "recorded dir");
+                Equal<string>(null, OpencodeConfigCleaner.RecordedDirectory(Path.Combine(root, "none.json")), "no state");
+                string remembered = Path.Combine(root, "remembered");
+                string configured = Path.Combine(root, "configured");
+                foreach (string home in new[] { remembered, configured })
+                {
+                    Directory.CreateDirectory(Path.Combine(home, "skills", "agentproxy"));
+                    File.WriteAllText(Path.Combine(home, "skills", "agentproxy", "SKILL.md"), "x");
+                }
+                File.WriteAllText(state, "{\"config_dir\": \"" + remembered.Replace("\\", "\\\\") + "\"}");
+                string saved = Environment.GetEnvironmentVariable("OPENCODE_CONFIG_DIR");
+                Environment.SetEnvironmentVariable("OPENCODE_CONFIG_DIR", configured);
+                try
+                {
+                    Equal<string>(null, OpencodeConfigCleaner.ForCurrentUser(state).Clean(), "remembered dir cleaned");
+                    True(!Directory.Exists(Path.Combine(remembered, "skills", "agentproxy")), "remembered skill removed");
+                    True(Directory.Exists(Path.Combine(configured, "skills", "agentproxy")), "configured dir untouched");
+                    Equal<string>(null, OpencodeConfigCleaner.ForCurrentUser(Path.Combine(root, "none.json")).Clean(), "configured dir cleaned");
+                    True(!Directory.Exists(Path.Combine(configured, "skills", "agentproxy")), "configured skill removed");
+                }
+                finally
+                {
+                    Environment.SetEnvironmentVariable("OPENCODE_CONFIG_DIR", saved);
+                }
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
         }
 
         private static void EngineStartsWithTrayStartInfo()

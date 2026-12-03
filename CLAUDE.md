@@ -206,6 +206,23 @@
   клиента, чей `clientInfo.name` не `claude-code` (хуков у DSH нет). Пункт трея виден, когда есть папка DSH,
   интеграция стоит или есть проблема; без DSH `install` отказывает. Деинсталлятор трогает DSH только при
   `dsh-integration.json`. Проверять на временном `DSH_HOME`.
+- Интеграция с OpenCode (2.0, `engine\agentproxy\opencode`, трей — третий `AgentLink`, установщик — опция `opencode`,
+  деинсталлятор — `opencode uninstall`, запасной `OpencodeConfigCleaner`): MCP-сервер — `mcp.servers.agentproxy`
+  (тип `remote`, адрес `http://127.0.0.1:<порт API>/mcp`, `oauth: false` — иначе OpenCode считает remote-сервер OAuth-сервером) в отдельном `opencode.json` рядом с `opencode.jsonc`. Пишем
+  не в `opencode.jsonc` намеренно: там пользовательские комментарии и модели, а OpenCode 2.x читает оба файла и
+  глубоко сливает настройки (проверено: серверы из обоих файлов видны вместе). Чужое содержимое `opencode.json`
+  сохраняется; `mcp`/`mcp.servers` не объект или файл не объект JSON — отказ без записи; файла нет — создаётся, при
+  отключении удаляется только если создан нами (метка `created_file` в состоянии). Скилл — папка
+  `<config_dir>\skills\agentproxy` из тех же шаблонов; ссылка на её месте заменяется копией, связанная папка `skills`
+  не пишется и не чистится (нет скилла там — отказ). Состояние — `opencode-integration.json` с `config_dir` и
+  `created_file` (флаг на каждый каталог: у старого в `left_behind` — `{dir, created}`); при смене каталога
+  подключение и `refresh` ставят в новый и снимают из старого, не снятый — в
+  `left_behind` с ошибкой (его снимает следующий `refresh`), `uninstall` снимает из всех запомненных. «Что нового» —
+  в `instructions` ответа MCP `initialize` три дня после обновления для
+  клиента `clientInfo.name` = `opencode` (хуков у OpenCode нет). Пункт трея виден, когда есть папка OpenCode
+  (`OPENCODE_CONFIG_DIR`, иначе `XDG_CONFIG_HOME\opencode`, иначе `~/.config/opencode`), интеграция стоит или есть
+  проблема; без OpenCode `install` отказывает. Деинсталлятор трогает OpenCode только при `opencode-integration.json`.
+  Проверять на временном `OPENCODE_CONFIG_DIR`.
 - Уведомление об обновлении: хук старта сессии показывает «что нового» 3 дня после обновления и всегда — сессии,
   которая видела прежнюю версию (`--resume`); хук запроса (`UserPromptSubmit`, HTTP к движку) — один раз в каждой
   уже открытой сессии, которая видела прежнюю версию (`claude-sessions.json`). Текст берётся из `CHANGELOG.md` папки
@@ -293,7 +310,8 @@
   UpdateRelease, Usage, UsageDay, UsageConsent, AutoUpdateCheck, UpdateWatcher}.cs`, `installer\make-payload.ps1`
   (`CrashReport` у AgentVpnGuard свой). Поменял — та же правка у соседей; тесты общего кода — здесь, `tests\csharp`.
 - **Статистика использования:** события — `Usage.Hit`/`Usage.Add` (общие имена `app.start`, `menu.*`, `settings.save`,
-  `update.*`; свои — `menu.monitor`, `menu.claude_connect`, `menu.claude_disconnect`, `menu.dsh_connect`, `menu.dsh_disconnect`, `menu.engine_restart`,
+  `update.*`; свои — `menu.monitor`, `menu.claude_connect`, `menu.claude_disconnect`, `menu.dsh_connect`, `menu.dsh_disconnect`,
+  `menu.opencode_connect`, `menu.opencode_disconnect`, `menu.engine_restart`,
   `tray.double_click`, `mcp.<инструмент>`), состояние — `Usage.SetState` (`TrayApplication.UpdateUsageState`).
   Вызовы инструментов считает движок только для MCP (`ProxyService.count_tool_call` из `mcp.py`, имена — только из
   `TOOL_NAMES`), отдаёт в `tool_calls` статуса; трей прибавляет разницу снимков (`ToolCallUsage`, сброс при запуске
@@ -321,8 +339,8 @@
   причине установщик и деинсталлятор первой строкой ограничивают поиск DLL папкой System32 (для библиотек, которые грузятся после старта `Main`; тест проверяет, что вызов первый).
 - **Своё у проекта:** `src\AppIdentity.cs`, `installer\setup\SetupProfile.cs`, `installer\uninstall\UninstallProfile.cs`,
   `installer\payload.txt`, всё про движок.
-- Меню трея: состояние; Claude Code; DeepSeek Harness (когда виден); «Открыть монитор», «Подключить/Отключить Claude
-  Code», «Подключить/Отключить DeepSeek Harness», «Перезапустить движок»;
+- Меню трея: состояние; Claude Code; DeepSeek Harness, OpenCode (когда видны); «Открыть монитор», «Подключить/Отключить Claude
+  Code», «Подключить/Отключить DeepSeek Harness», «Подключить/Отключить OpenCode», «Перезапустить движок»;
   «Настройки…», «Журнал», «Проверить обновление…», «Запускать при входе в Windows», «О приложении…»; «Выход».
 - Публикация — по `rules\pets.md`; установщик в Release — `AgentProxySetup.exe`. Ставить, удалять и переустанавливать
   AgentProxy — только с согласия пользователя (раздел «Версии» выше).

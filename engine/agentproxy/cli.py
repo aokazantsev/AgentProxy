@@ -8,6 +8,7 @@ from . import VERSION, logs, paths
 from .claude import hooks, integration
 from .claude.jsonfile import JsonFileError
 from .dsh import integration as dsh_integration
+from .opencode import integration as opencode_integration
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -50,7 +51,8 @@ def command_status(args):
         time.sleep(WAIT_POLL_SECONDS)
         status = hooks.fetch_status(env)
     emit({"version": VERSION, "engine": status, "running": is_running(status), "paused": proxy_field(status, "paused"),
-          "claude": integration.status(env), "dsh": dsh_integration.status(dsh_integration.detect())})
+          "claude": integration.status(env), "dsh": dsh_integration.status(dsh_integration.detect()),
+          "opencode": opencode_integration.status(opencode_integration.detect())})
     return EXIT_OK if is_up(status) else EXIT_FAILED
 
 
@@ -96,6 +98,27 @@ def command_dsh(args):
     return EXIT_OK
 
 
+def command_opencode(args):
+    env = opencode_integration.detect()
+    log = logging.getLogger("agentproxy.cli")
+    try:
+        if args.action == "install":
+            result = opencode_integration.install(env)
+        elif args.action == "uninstall":
+            result = opencode_integration.uninstall(env)
+        elif args.action == "refresh":
+            result = {"result": opencode_integration.refresh(env)}
+        else:
+            result = opencode_integration.status(env)
+    except (JsonFileError, OSError, ValueError) as error:
+        log.error("opencode %s failed: %s", args.action, error)
+        emit({"error": str(error)})
+        return EXIT_FAILED
+    log.info("opencode %s: %s", args.action, result)
+    emit(result)
+    return EXIT_OK
+
+
 def command_hook(args):
     env = integration.detect(use_cli=False)
     hook_input = read_hook_input()
@@ -122,11 +145,14 @@ def main(argv=None):
     claude.add_argument("--no-cli", action="store_true", help="edit ~/.claude.json directly instead of `claude mcp`")
     dsh = sub.add_parser("dsh", help="DeepSeek Harness integration: MCP server, skill")
     dsh.add_argument("action", choices=["install", "uninstall", "refresh", "status"])
+    opencode = sub.add_parser("opencode", help="OpenCode integration: MCP server, skill")
+    opencode.add_argument("action", choices=["install", "uninstall", "refresh", "status"])
     hook = sub.add_parser("hook", help="entry point for Claude Code hooks")
     hook.add_argument("event", choices=["session-start"])
     args = parser.parse_args(argv)
     logs.setup(paths.ensure(paths.data_dir()), file_name="cli.log")
-    handlers = {"status": command_status, "claude": command_claude, "dsh": command_dsh, "hook": command_hook}
+    handlers = {"status": command_status, "claude": command_claude, "dsh": command_dsh,
+                "opencode": command_opencode, "hook": command_hook}
     return handlers[args.command](args)
 
 

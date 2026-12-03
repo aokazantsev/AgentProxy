@@ -3,6 +3,11 @@
 Версии 0.x — рабочие заготовки: каждое опубликованное состояние получает новый номер. 1.0 — первая версия, которую
 можно считать готовой.
 
+## 2.0 — 2026-12-03
+- AgentProxy подключается и к OpenCode: пункт трея «Подключить к OpenCode» (виден, когда есть папка OpenCode — `OPENCODE_CONFIG_DIR`, иначе `XDG_CONFIG_HOME\opencode`, иначе `~/.config/opencode`, — или когда интеграция уже стоит / есть ошибка), галка установщика, `agentproxy.cmd opencode install|uninstall|refresh|status`. Ставятся MCP-сервер `agentproxy` в `~/.config/opencode/opencode.json` (`mcp.servers.agentproxy`, тип `remote`, `oauth: false`) и скилл `agentproxy` в `~/.config/opencode/skills/agentproxy`.
+- Запись идёт в отдельный `opencode.json`: пользовательский `opencode.jsonc` с комментариями не трогается — OpenCode читает оба файла и сливает настройки. Файла нет — создаётся; при отключении удаляется, только если создан нами. Новый MCP-сервер OpenCode видит после перезапуска.
+- Удаление программы снимает интеграцию с OpenCode, как с Claude Code и DeepSeek Harness.
+
 ## 1.9 — 2026-12-03
 - AgentProxy подключается и к DeepSeek Harness: пункт трея «Подключить к DeepSeek Harness» (виден, когда есть папка `~/.dsh` или `DSH_HOME`), галка установщика, `agentproxy.cmd dsh install|uninstall|refresh|status`. Ставятся MCP-сервер `agentproxy` — блок между строками `# >>> AgentProxy` и `# <<< AgentProxy` в общем для всех профилей файле `~/.dsh/cordis.patch.yml` (остальное содержимое файла не трогается) — и скилл `agentproxy` в `~/.dsh/skills/agentproxy`. Работает и в окне, и в прогоне без окна (`--profile headless`). Новый MCP-сервер DeepSeek Harness видит после перезапуска.
 - Если в `~/.dsh/skills/agentproxy` стояла ссылка на скилл Claude Code, подключение заменяет её своей копией, папку, на которую она вела, не трогая. Сервер `agentproxy`, прописанный в DeepSeek Harness руками (в `mcp-manager` профиля или отдельной вставкой `dsh-mcp-client`), после подключения нужно убрать: два сервера с одним именем конфликтуют.

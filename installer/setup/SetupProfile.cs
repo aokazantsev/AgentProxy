@@ -10,9 +10,10 @@ namespace AgentProxy
         public const string ResetSettingsKey = "resetSettings";
         public const string ClaudeKey = "claude";
         public const string DshKey = "dsh";
+        public const string OpencodeKey = "opencode";
 
         public const string Intro =
-            "Прокси-сниффер HTTP(S) вместо Charles. Запросы телефона, эмулятора или браузера записываются, а агент (Claude Code, DeepSeek Harness) "
+            "Прокси-сниффер HTTP(S) вместо Charles. Запросы телефона, эмулятора или браузера записываются, а агент (Claude Code, DeepSeek Harness, OpenCode) "
             + "читает их, ждёт нужные и подменяет ответы правилами (map local, rewrite) сам через MCP-сервер agentproxy. Ставится в папку пользователя, права администратора не нужны.";
 
         public static string Notice()
@@ -29,6 +30,7 @@ namespace AgentProxy
         {
             List<SetupOption> options = BaseOptions();
             options.Insert(1, DshOption());
+            options.Insert(2, OpencodeOption());
             return options;
         }
 
@@ -70,6 +72,49 @@ namespace AgentProxy
         private static bool DshWanted()
         {
             return !InstallTarget.IsUpdate() || File.Exists(DshStateFile);
+        }
+
+        private static SetupOption OpencodeOption()
+        {
+            bool found = OpencodeFound();
+            return new SetupOption
+            {
+                Key = OpencodeKey,
+                Text = "Подключить к OpenCode",
+                Hint = found
+                    ? "MCP-сервер agentproxy и скилл agentproxy для OpenCode. Пишется в отдельный opencode.json рядом с твоим "
+                        + "opencode.jsonc — комментарии и настройки в нём не трогаются."
+                    : "OpenCode не найден (нет папки ~/.config/opencode или OPENCODE_CONFIG_DIR). Запусти его один раз — пункт подключения появится в трее.",
+                DetailsTitle = "Что и куда пишется",
+                Details = "• ~/.config/opencode/opencode.json — запись mcp.servers.agentproxy (адрес http://127.0.0.1:<порт API>/mcp); "
+                    + "если файла нет, он создаётся; в opencode.jsonc не пишем;\n"
+                    + "• ~/.config/opencode/skills/agentproxy/ — SKILL.md и rules.md, инструкция для агента.\n"
+                    + "Если задан OPENCODE_CONFIG_DIR — вместо ~/.config/opencode его папка; XDG_CONFIG_HOME учитывается. "
+                    + "Снять — пункт трея «Отключить от OpenCode» или удаление программы.",
+                Checked = found && OpencodeWanted(),
+                Enabled = found
+            };
+        }
+
+        private static readonly string OpencodeStateFile = Path.Combine(AppIdentity.DataDirectory, "opencode-integration.json");
+
+        private static string OpencodeConfigDir()
+        {
+            string configured = Environment.GetEnvironmentVariable("OPENCODE_CONFIG_DIR");
+            if (!string.IsNullOrEmpty(configured)) return configured;
+            string xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+            if (!string.IsNullOrEmpty(xdg)) return Path.Combine(xdg, "opencode");
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "opencode");
+        }
+
+        private static bool OpencodeFound()
+        {
+            return Directory.Exists(OpencodeConfigDir());
+        }
+
+        private static bool OpencodeWanted()
+        {
+            return !InstallTarget.IsUpdate() || File.Exists(OpencodeStateFile);
         }
 
         private static List<SetupOption> BaseOptions()
@@ -132,7 +177,7 @@ namespace AgentProxy
                         + "пунктами меню, значком в трее, настройками и обновлением;\n"
                         + "• сколько раз за сутки агент вызывал каждый инструмент MCP — только имя инструмента и число;\n"
                         + "• текущие настройки и состояние: работает ли движок, проверяются ли сертификаты серверов, выключается ли "
-                        + "прокси на время Charles, подключены ли Claude Code и DeepSeek Harness, включены ли автозапуск, проверка обновлений и отчёты о сбоях, сколько правил подмены и "
+                        + "прокси на время Charles, подключены ли Claude Code, DeepSeek Harness и OpenCode, включены ли автозапуск, проверка обновлений и отчёты о сбоях, сколько правил подмены и "
                         + "сколько из них включено.\n"
                         + "Запросы, ответы, адреса, хосты, заголовки, тела, содержимое правил, имена пользователя и компьютера, пути "
                         + "в статистику не попадают никогда, IP-адрес сервер не хранит. Статистика хранится 400 суток, дальше — "
@@ -242,21 +287,41 @@ namespace AgentProxy
             if (!DshFound())
             {
                 if (request.Has(DshKey)) SetupLog.Append("dsh install skipped: DeepSeek Harness not found");
+            }
+            else if (request.Has(DshKey) || File.Exists(DshStateFile))
+            {
+                report(90, "DeepSeek Harness…");
+                bool dshWanted = request.Has(DshKey);
+                EngineCliResult dsh = EngineCli.Run(request.TargetDirectory, "dsh " + (dshWanted ? "install" : "uninstall"));
+                SetupLog.Append("dsh " + (dshWanted ? "install" : "uninstall") + ": " + dsh.Describe());
+                if (!dsh.Succeeded)
+                {
+                    notes.Add("DeepSeek Harness: " + (dshWanted ? "подключить" : "отключить") + " не удалось (" + dsh.Describe()
+                        + "). Это можно сделать из меню трея.");
+                }
+                else if (dshWanted)
+                {
+                    notes.Add("DeepSeek Harness подключён: MCP-сервер agentproxy и скилл. Перезапусти DeepSeek Harness, чтобы он увидел MCP-сервер.");
+                }
+            }
+            if (!OpencodeFound())
+            {
+                if (request.Has(OpencodeKey)) SetupLog.Append("opencode install skipped: OpenCode not found");
                 return;
             }
-            if (!request.Has(DshKey) && !File.Exists(DshStateFile)) return;
-            report(90, "DeepSeek Harness…");
-            bool dshWanted = request.Has(DshKey);
-            EngineCliResult dsh = EngineCli.Run(request.TargetDirectory, "dsh " + (dshWanted ? "install" : "uninstall"));
-            SetupLog.Append("dsh " + (dshWanted ? "install" : "uninstall") + ": " + dsh.Describe());
-            if (!dsh.Succeeded)
+            if (!request.Has(OpencodeKey) && !File.Exists(OpencodeStateFile)) return;
+            report(90, "OpenCode…");
+            bool opencodeWanted = request.Has(OpencodeKey);
+            EngineCliResult opencode = EngineCli.Run(request.TargetDirectory, "opencode " + (opencodeWanted ? "install" : "uninstall"));
+            SetupLog.Append("opencode " + (opencodeWanted ? "install" : "uninstall") + ": " + opencode.Describe());
+            if (!opencode.Succeeded)
             {
-                notes.Add("DeepSeek Harness: " + (dshWanted ? "подключить" : "отключить") + " не удалось (" + dsh.Describe()
+                notes.Add("OpenCode: " + (opencodeWanted ? "подключить" : "отключить") + " не удалось (" + opencode.Describe()
                     + "). Это можно сделать из меню трея.");
             }
-            else if (dshWanted)
+            else if (opencodeWanted)
             {
-                notes.Add("DeepSeek Harness подключён: MCP-сервер agentproxy и скилл. Перезапусти DeepSeek Harness, чтобы он увидел MCP-сервер.");
+                notes.Add("OpenCode подключён: MCP-сервер agentproxy и скилл. Уже открытые сессии OpenCode увидят MCP-сервер после перезапуска.");
             }
         }
 
