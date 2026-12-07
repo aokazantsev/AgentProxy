@@ -109,6 +109,12 @@ def test_install_refuses_without_opencode(tmp_path, env):
     assert integration.status(missing)["present"] is False
 
 
+def test_status_survives_config_that_is_not_utf8(env):
+    with open(env.config_file, "wb") as stream:
+        stream.write(b"{\"mcp\": \"\xff\xfe\"}")
+    assert integration.status(env)["mcp"] is False
+
+
 def test_port_change_is_seen_and_refreshed(env):
     integration.install(env)
     moved = integration.Environment(config_dir=env.config_dir, data_dir=env.data_dir, install_dir=env.install_dir,

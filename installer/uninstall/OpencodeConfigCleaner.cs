@@ -36,7 +36,17 @@ namespace AgentProxy
             string configured = Environment.GetEnvironmentVariable("OPENCODE_CONFIG_DIR");
             if (!string.IsNullOrEmpty(configured)) return new OpencodeConfigCleaner(configured);
             string xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
-            if (!string.IsNullOrEmpty(xdg)) return new OpencodeConfigCleaner(Path.Combine(xdg, "opencode"));
+            if (!string.IsNullOrEmpty(xdg))
+            {
+                try
+                {
+                    return new OpencodeConfigCleaner(Path.Combine(xdg, "opencode"));
+                }
+                catch (ArgumentException)
+                {
+                    return null;
+                }
+            }
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             return new OpencodeConfigCleaner(Path.Combine(home, ".config", "opencode"));
         }

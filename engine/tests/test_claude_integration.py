@@ -97,6 +97,16 @@ def test_invalid_settings_json_is_left_untouched(env):
     assert open(env.settings_json, encoding="utf-8").read() == "{not json"
 
 
+def test_settings_json_that_is_not_utf8_is_left_untouched(env):
+    raw = b"{\"hooks\": \"\xff\xfe\"}"
+    with open(env.settings_json, "wb") as stream:
+        stream.write(raw)
+    assert integration.status(env)["hooks"] is False
+    with pytest.raises(jsonfile.JsonFileError):
+        integration.install(env)
+    assert open(env.settings_json, "rb").read() == raw
+
+
 def test_uninstall_restores_user_hooks(env):
     write_json(env.settings_json, USER_SETTINGS)
     integration.install(env)

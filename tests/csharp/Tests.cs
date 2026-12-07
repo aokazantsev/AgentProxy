@@ -698,6 +698,7 @@ namespace AgentProxy.Tests
                 }
                 File.WriteAllText(state, "{\"config_dir\": \"" + remembered.Replace("\\", "\\\\") + "\"}");
                 string saved = Environment.GetEnvironmentVariable("OPENCODE_CONFIG_DIR");
+                string savedXdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
                 Environment.SetEnvironmentVariable("OPENCODE_CONFIG_DIR", configured);
                 try
                 {
@@ -706,10 +707,19 @@ namespace AgentProxy.Tests
                     True(Directory.Exists(Path.Combine(configured, "skills", "agentproxy")), "configured dir untouched");
                     Equal<string>(null, OpencodeConfigCleaner.ForCurrentUser(Path.Combine(root, "none.json")).Clean(), "configured dir cleaned");
                     True(!Directory.Exists(Path.Combine(configured, "skills", "agentproxy")), "configured skill removed");
+                    Environment.SetEnvironmentVariable("OPENCODE_CONFIG_DIR", null);
+                    Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", "C:\\bad|<dir");
+                    True(OpencodeConfigCleaner.ForCurrentUser(Path.Combine(root, "none.json")) == null, "invalid XDG gives no cleaner");
+                    Equal<string>(null, (string)typeof(SetupProfile).GetMethod("OpencodeConfigDir", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null), "invalid XDG: setup finds no OpenCode");
+                    Equal<string>(null, (string)typeof(TrayApplication).GetMethod("OpencodeConfigDir", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null), "invalid XDG: tray finds no OpenCode");
+                    Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", Path.Combine(root, "xdg"));
+                    True(OpencodeConfigCleaner.ForCurrentUser(Path.Combine(root, "none.json")) != null, "valid XDG gives cleaner");
+                    Equal(Path.Combine(root, "xdg", "opencode"), (string)typeof(SetupProfile).GetMethod("OpencodeConfigDir", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null), "valid XDG: setup dir");
                 }
                 finally
                 {
                     Environment.SetEnvironmentVariable("OPENCODE_CONFIG_DIR", saved);
+                    Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", savedXdg);
                 }
             }
             finally

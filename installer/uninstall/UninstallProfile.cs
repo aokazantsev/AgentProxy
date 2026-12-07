@@ -42,7 +42,7 @@ namespace AgentProxy
             UninstallLog.Append("opencode uninstall: " + opencode.Describe());
             if (!opencode.Succeeded)
             {
-                string fallback = opencodeCleaner.Clean();
+                string fallback = opencodeCleaner == null ? "недопустимый путь в XDG_CONFIG_HOME" : opencodeCleaner.Clean();
                 UninstallLog.Append("opencode fallback cleanup: " + (fallback ?? "done"));
                 if (fallback != null) problems.Add("интеграция с OpenCode снята не полностью: " + fallback);
             }

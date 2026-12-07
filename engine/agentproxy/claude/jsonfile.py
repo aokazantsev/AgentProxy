@@ -22,7 +22,7 @@ def load(path, default):
     try:
         with open(target, encoding="utf-8-sig") as stream:
             text = stream.read()
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise JsonFileError("{0}: {1}".format(path, error))
     if not text.strip():
         return default
