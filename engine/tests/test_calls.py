@@ -98,7 +98,24 @@ def test_connected_agent_is_journaled(journal, tmp_path):
     asyncio.run(mcp.handle_message(service(tmp_path), {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "clientInfo": {"name": "opencode", "version": "2"}}}, "node"))
     calls.connected("broken", None)
-    assert lines(journal) == ["node mcp connect ok client:opencode", "unknown mcp connect ok"]
+    assert lines(journal) == ["opencode mcp connect ok client:opencode", "unknown mcp connect ok"]
+
+
+def test_generic_client_is_named_by_its_connection(journal, tmp_path):
+    proxy = service(tmp_path)
+    call = lambda way, agent: asyncio.run(calls.tracked_call(proxy, "read_log", {}, way, agent))
+    call(calls.MCP, "node")
+    calls.connected({"name": "dsh-mcp-client"}, "node")
+    call(calls.MCP, "node")
+    call(calls.HTTP, "node")
+    calls.connected({}, "node")
+    call(calls.MCP, "node")
+    calls.connected({"name": "other"}, "claude-code/2.1")
+    call(calls.MCP, "claude-code/2.1")
+    assert [line.split(" ")[:2] for line in lines(journal)] == [
+        ["node", "mcp"], ["dsh-mcp-client", "mcp"], ["dsh-mcp-client", "mcp"], ["node", "http"],
+        ["node", "mcp"], ["node", "mcp"],
+        ["claude-code", "mcp"], ["claude-code", "mcp"]]
 
 
 def write_calls(path, *rows):
@@ -117,6 +134,8 @@ def test_summary_counts_tools_agents_and_what_nobody_used(tmp_path):
     assert answer["journal_since"] == "2026-11-01" and answer["from"] == "2026-11-25"
     assert answer["tools"]["add_rule"] == {"calls": 2, "mcp": 2, "refused": 1, "last_day": "2026-12-21"}
     assert "list_flows" not in answer["tools"] and "list_flows" in answer["unused_tools"]
+    assert "connect" not in answer["tools"] and "warning" not in answer
+    assert answer["agent_sessions"] == 1 and answer["monitor_opened"] == 1
     assert answer["clients"] == {"browser": {"monitor": 1}, "claude-code": {"add_rule": 2, "connect": 1}}
     assert answer["values"] == {"add_rule action=respond": 1, "add_rule action=drop": 1}
     assert answer["fields"]["add_rule"] == {"action": 2, "host": 1}
@@ -127,7 +146,14 @@ def test_summary_counts_tools_agents_and_what_nobody_used(tmp_path):
 
 def test_summary_without_journal_says_so(tmp_path):
     answer = calls.summary(str(tmp_path), 30)
-    assert answer["journal_since"] is None and answer["tools"] == {}
+    assert answer["journal_since"] is None and answer["tools"] == {} and "no calls yet" in answer["warning"]
+
+
+def test_summary_warns_when_the_journal_is_shorter_than_the_period(tmp_path):
+    write_calls(tmp_path / "calls.log", ("2026-12-20", "curl http list_flows ok 2 ms"))
+    today = datetime.date(2026, 12, 24)
+    assert "starts on 2026-12-20" in calls.summary(str(tmp_path), 30, today)["warning"]
+    assert "warning" not in calls.summary(str(tmp_path), 5, today)
 
 
 def test_calls_command_prints_the_summary(cli_env):

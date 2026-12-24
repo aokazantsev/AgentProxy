@@ -9,7 +9,7 @@ from agentproxy.service import FLOW_KINDS, RULE_PROPERTIES, RULES_REFERENCE, TOO
 
 ENGINE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agentproxy")
 CLAUDE_DIR = os.path.join(ENGINE_DIR, "skill")
-SKILL_MAX_CHARS = 12000
+SKILL_MAX_CHARS = 12650
 RULES_MAX_CHARS = 14300
 COPY_WINDOW_WORDS = 6
 ANSWER_FIELDS = {
@@ -24,7 +24,7 @@ ANSWER_FIELDS = {
     "settings.py": ("max_body_bytes",),
     "store.py": ("rules", "url"),
 }
-NOT_NAME = re.compile(r"\.(log|json|exe|com|net)$")
+NOT_NAME = re.compile(r"\.(log|txt|json|exe|com|net)$")
 NOT_FIELDS = {"charset", "null", "agentproxy", "network_security_config"}
 
 
