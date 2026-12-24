@@ -305,10 +305,7 @@
 Проект — одна из утилит Windows (AgentVpnGuard, DevMonitor, AgentGlow, AgentProxy, MeetingBell), устроенных одинаково. Общие
 правила и порядок публикации — `C:\Users\aokaz\dev-config\rules\pets.md` (правила окружения разработчика). Здесь — чем AgentProxy отличается.
 
-- **Общие файлы, одинаковые с соседями** (кроме `namespace`): `installer\setup\{Payload, SetupOption, SetupField,
-  InstallRequest, SetupLog}.cs`, `src\{CrashReportConsent, CrashUploader, CrashReport, UpdateChecker, UpdateForm,
-  UpdateRelease, Usage, UsageDay, UsageConsent, AutoUpdateCheck, UpdateWatcher}.cs`, `installer\make-payload.ps1`
-  (`CrashReport` у AgentVpnGuard свой). Поменял — та же правка у соседей; тесты общего кода — здесь, `tests\csharp`.
+- **Общие файлы** правятся в MeetingBell и переносятся оттуда; тесты общего кода — здесь, `tests\csharp`.
 - **Статистика использования:** события — `Usage.Hit`/`Usage.Add` (общие имена `app.start`, `menu.*`, `settings.save`,
   `update.*`; свои — `menu.monitor`, `menu.claude_connect`, `menu.claude_disconnect`, `menu.dsh_connect`, `menu.dsh_disconnect`,
   `menu.opencode_connect`, `menu.opencode_disconnect`, `menu.engine_restart`,
