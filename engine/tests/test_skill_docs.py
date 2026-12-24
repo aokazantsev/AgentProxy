@@ -3,11 +3,12 @@ import re
 
 from agentproxy import rules, settings
 from agentproxy.claude import integration
+from agentproxy.network import STATES
 from agentproxy.service import FLOW_KINDS, RULE_PROPERTIES, RULES_REFERENCE, TOOLS
 
 ENGINE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agentproxy")
 CLAUDE_DIR = os.path.join(ENGINE_DIR, "skill")
-SKILL_MAX_CHARS = 10100
+SKILL_MAX_CHARS = 11300
 RULES_MAX_CHARS = 14300
 COPY_WINDOW_WORDS = 6
 ANSWER_FIELDS = {
@@ -36,7 +37,7 @@ def documents():
 
 
 def schema_names():
-    names = {tool["name"] for tool in TOOLS} | set(RULE_PROPERTIES["action"]["enum"]) | set(FLOW_KINDS)
+    names = {tool["name"] for tool in TOOLS} | set(RULE_PROPERTIES["action"]["enum"]) | set(FLOW_KINDS) | set(STATES)
     for tool in TOOLS:
         names |= set(tool["inputSchema"]["properties"])
     return names

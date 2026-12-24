@@ -1,2 +1,2 @@
-VERSION = "2.2"
+VERSION = "2.3"
 APP_NAME = "AgentProxy"

@@ -29,7 +29,8 @@ INSTRUCTIONS = (
     "own); list_rules shows the rules, "
     "delete them when done. "
     "When something does not go as planned, read_log first: it shows what AgentProxy itself did. "
-    "device_proxy routes an Android device through AgentProxy over adb (and takes it off); check_connection tells "
+    "device_proxy routes an Android device through AgentProxy over adb (and takes it off); device_network takes the "
+    "network away from that device (offline, silent, no_internet); check_connection tells "
     "whether traffic arrives and what to fix when it does not. The agentproxy skill "
     "explains device setup (CA certificate) and troubleshooting. " + UNTRUSTED_NOTE
 )

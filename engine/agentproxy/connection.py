@@ -1,6 +1,7 @@
 import time
 
 from .flowlog import clean
+from .network import ERROR_PREFIX
 from .recorder import CONNECT_FAILED, TLS_CLIENT_ERROR
 
 DEFAULT_MINUTES = 5
@@ -32,6 +33,8 @@ APP_RESTART = ("restart the app (many HTTP clients read the proxy only at start)
 
 def classify(summary):
     error = summary["error"] or ""
+    if error.startswith(ERROR_PREFIX):
+        return "cancelled"
     if error.startswith(TLS_CLIENT_PREFIX):
         if CLOSED_EARLY_MARK in error:
             return "cancelled" if (summary["duration_ms"] or 0) < CANCELLED_CONNECT_MS else "connect_failed"
@@ -144,12 +147,14 @@ def certificate_refused(traffic, failures):
     return untrusted is not None and not traffic["https_hosts"]
 
 
-def verdict(listening, traffic, failures, device, paused=None):
+def verdict(listening, traffic, failures, device, paused=None, network=None):
     kinds = {failure["kind"] for failure in failures}
     if paused:
         return "paused_for_charles"
     if not listening:
         return "proxy_not_listening"
+    if network:
+        return "network_simulated"
     if certificate_refused(traffic, failures) or (not traffic["https_hosts"] and kinds & {"tls_dropped", "tls_version"}):
         return "tls_refused"
     if traffic["count"]:
@@ -217,6 +222,9 @@ def build_hints(result, port):
             hints.append("the device points to the stopped proxy and has no internet: device_proxy disable until the "
                          "proxy runs")
         return hints
+    if result["verdict"] == "network_simulated":
+        hints.append("device_network is on ({0}): requests of the device do not get through until device_network "
+                     "online".format(", ".join(sorted(entry["state"] for entry in result["device_network"].values()))))
     reached = bool(traffic["count"] or result["failures"])
     if device.get("problem") and not (reached and device.get("problem_kind") in QUIET_DEVICE_PROBLEMS):
         hints.append("device not checked: " + device["problem"])

@@ -21,12 +21,12 @@ description: "Работа с AgentProxy — локальным HTTP(S)-прок
 
 `proxy_status`, `list_flows`, `get_flow`, `wait_for_flow`, `clear_flows` — история запросов; `list_events`, `wait_for_event`,
 `send_event` — потоки, раздел ниже; `add_rule`, `list_rules`,
-`update_rule`, `delete_rule` — правила подмены, раздел ниже; `read_log` — журналы AgentProxy, раздел «Сначала журнал»; `device_proxy` — прокси устройства; `check_connection` — доходит ли трафик и что чинить. Назначение, параметры и фильтры — в схемах инструментов.
+`update_rule`, `delete_rule` — правила подмены, раздел ниже; `read_log` — журналы AgentProxy, раздел «Сначала журнал»; `device_proxy` — прокси устройства; `device_network` — «нет сети» для устройства, раздел ниже; `check_connection` — доходит ли трафик и что чинить. Назначение, параметры и фильтры — в схемах инструментов.
 
 MCP недоступен (сессия началась до установки) — те же данные отдаёт HTTP API. В PowerShell — `curl.exe`;
 адрес с `&` — в двойных кавычках; тело `POST`/`PATCH` для `/api/rules` и `/api/events/send` — файлом в UTF-8 через
 `--data-binary "@rule.json"` (в Git Bash `-d` портит кириллицу, в PowerShell `-d` портит любой JSON). `curl -s http://127.0.0.1:{{API_PORT}}/api/status`, `"/api/flows?host=...&limit=20"`, `/api/flows/<id>` (`?raw=true` — как `raw` у `get_flow`), `/api/flows/wait?...` — как `wait_for_flow`,
-`DELETE /api/flows` — как `clear_flows`; `GET /api/connection` — как `check_connection`; потоки — `/api/events?flow=...` и `/api/events/wait` как `list_events` и `wait_for_event`, `POST /api/events/send` как `send_event`; правила —
+`DELETE /api/flows` — как `clear_flows`; `GET /api/connection` — как `check_connection`; `POST /api/device/network` — как `device_network`; потоки — `/api/events?flow=...` и `/api/events/wait` как `list_events` и `wait_for_event`, `POST /api/events/send` как `send_event`; правила —
 `GET`/`POST /api/rules` (`GET ?id=<id>` — как `list_rules` с `id`; тело `POST` — те же поля, что у `add_rule`), `DELETE /api/rules` — удалить **все** (`?device=<serial>` — правила устройства), `GET /api/log?source=engine&level=warning&lines=50` — как `read_log`,
 `PATCH`/`DELETE /api/rules/<id>` — одно. Схемы инструментов с описанием полей — метод MCP `tools/list`: в Git Bash
 `curl -s -X POST http://127.0.0.1:{{API_PORT}}/mcp -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`, в PowerShell
@@ -95,6 +95,23 @@ AgentProxy закроют.
 со своим: `serial` в `device_proxy` и `check_connection`; `device` в `list_flows`, `wait_for_flow`, `wait_for_event` и
 `add_rule` (без него правило подменит ответы всем); после задачи — `delete_rule` с `all` и `device`, `clear_flows` с
 `device`. Устройство, подключённое до 1.7, — повторить `device_proxy enable`.
+
+## Проверить приложение без сети
+
+Трафик устройства идёт по USB: выключенный Wi-Fi или режим полёта его не рвут, приложение продолжает получать ответы.
+Сеть отнимает `device_network`:
+
+| Что проверить | Как |
+|---|---|
+| Запросы падают, система считает, что сеть есть | `offline` |
+| Сети нет и для системы (`ConnectivityManager`) | `offline` и `svc wifi disable`; назад — `online` и `svc wifi enable`. Мобильные данные, если включены, станут активной сетью |
+| Wi-Fi подключён, интернета нет (без `VALIDATED`) | `no_internet` |
+| Сеть зависла: таймауты, пинги WebSocket | `silent` |
+| Пропала и вернулась | то же с `duration_s`; после `no_internet` ещё `svc wifi disable` и `svc wifi enable`: `VALIDATED` сам вернётся лишь при следующей проверке Android, до 10 минут |
+
+Правила в это время не отвечают. Ответ сервера, пришедший в `silent`, в истории есть (с `error`), но приложение его не получило. **После проверки — `online`** (`device_proxy` тоже сбрасывает).
+
+Android проверяет интернет через тот же прокси: `/generate_204` и `/gen_204` в истории — от системы, а не от приложения.
 
 ## Почему не видно трафика
 

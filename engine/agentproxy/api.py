@@ -169,6 +169,11 @@ class DeviceHandler(BaseHandler):
         await self.run_body_tool("device_proxy")
 
 
+class DeviceNetworkHandler(BaseHandler):
+    async def post(self):
+        await self.run_body_tool("device_network")
+
+
 class RulesHandler(BaseHandler):
     async def get(self):
         await self.run_tool("list_rules", self.query_arguments())
@@ -291,6 +296,7 @@ def make_app(context):
         (r"/api/events/send", EventsSendHandler),
         (r"/api/log", LogHandler),
         (r"/api/device", DeviceHandler),
+        (r"/api/device/network", DeviceNetworkHandler),
         (r"/api/connection", ConnectionHandler),
         (r"/api/rules", RulesHandler),
         (r"/api/rules/([^/]+)", RuleHandler),

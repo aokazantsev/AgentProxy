@@ -36,6 +36,11 @@ elif args[:4] == ["shell", "settings", "get", "global"]:
     print(state["proxy"].get(serial, "null"))
 elif args[:4] == ["shell", "settings", "put", "global"]:
     state["proxy"][serial] = args[5]
+elif args[:3] == ["shell", "svc", "wifi"]:
+    state.setdefault("wifi", []).append(args[3])
+elif args == ["shell", "dumpsys", "connectivity"]:
+    print("  NetworkAgentInfo{network{171} ni{WIFI CONNECTED} nc{[ Transports: WIFI Capabilities: NOT_METERED&INTERNET&TRUSTED"
+          " LinkUpBandwidth>=12000Kbps]}}")
 elif args[:2] == ["reverse", "--list"]:
     for local, remote in state["reverse"].get(serial, {}).items():
         print("host-1 " + local + " " + remote)

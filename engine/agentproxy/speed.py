@@ -7,6 +7,8 @@ log = logging.getLogger("agentproxy.speed")
 
 BYTES_PER_KBIT = 125
 TICK = 0.05
+HOLD_STEP = 0.1
+HOLD_LIMIT = 32 * 1024 * 1024
 MAX_PIECE = 1024 * 1024
 HIGH_WATER = 64 * 1024
 SCOPE_REQUEST = "request"
@@ -87,15 +89,57 @@ async def _waited(current, pace, size, version=None):
     return current() is pace
 
 
-class PacedReader:
-    def __init__(self, reader):
+class Hold:
+    def __init__(self, reader, writer):
         self._reader = reader
+        self._writer = writer
+        self._limit = getattr(reader, "_limit", None)
+        self.on = False
+        self.on_abandoned = None
+
+    def switch(self, on):
+        self.on = on
+        self._reader._limit = HOLD_LIMIT if on else self._limit
+        self._reader._maybe_resume_transport()
+
+    @property
+    def left(self):
+        return getattr(self._reader, "_eof", False) or self._writer.is_closing()
+
+    @property
+    def active(self):
+        return self.on and not self.left
+
+    async def passed(self):
+        while self.active:
+            await asyncio.sleep(HOLD_STEP)
+
+
+class PacedReader:
+    def __init__(self, reader, hold=None):
+        self._reader = reader
+        self.hold = hold
         self.pace = None
+        self.received = False
 
     def __getattr__(self, name):
         return getattr(self._reader, name)
 
     async def read(self, n=-1):
+        data = await self._read(n)
+        self.received = self.received or bool(data)
+        hold = self.hold
+        if not data or hold is None or not hold.on:
+            return data
+        since = time.time()
+        await hold.passed()
+        if not hold.left:
+            return data
+        if hold.on_abandoned is not None:
+            hold.on_abandoned(data, since)
+        return b""
+
+    async def _read(self, n):
         pace = self.pace
         if not _limited(pace):
             return await self._reader.read(n)
@@ -107,8 +151,9 @@ class PacedReader:
 
 
 class PacedWriter:
-    def __init__(self, writer, on_progress):
+    def __init__(self, writer, on_progress, hold=None):
         self._writer = writer
+        self.hold = hold
         self._on_progress = on_progress
         self.pace = None
         self.on_idle = None
@@ -126,14 +171,24 @@ class PacedWriter:
     def pumping(self):
         return self._pumping
 
+    @property
+    def held(self):
+        return self.hold is not None and self.hold.active
+
+    def abort(self):
+        self._writer.transport.abort()
+
     def write(self, data):
         if self.close_after_write:
             self.close_after_write = False
             asyncio.get_running_loop().call_soon(self.close)
-        if not self._pumping and not _limited(self.pace):
+        if not self._pumping and not _limited(self.pace) and not self.held:
             self._writer.write(data)
             return
         self._backlog.add(data)
+        self._start_pump()
+
+    def _start_pump(self):
         if not self._pumping:
             self._pumping = True
             pump = asyncio.get_running_loop().create_task(self._run())
@@ -142,16 +197,18 @@ class PacedWriter:
                 pump.add_done_callback(_pumps.discard)
 
     def write_eof(self):
-        if not self._pumping:
+        if not self._pumping and not self.held:
             self._writer.write_eof()
         elif self._ending is None:
             self._ending = "eof"
+            self._start_pump()
 
     def close(self):
-        if not self._pumping:
+        if not self._pumping and not self.held:
             self._writer.close()
         else:
             self._ending = "close"
+            self._start_pump()
 
     def is_closing(self):
         return self._ending == "close" or self._writer.is_closing()
@@ -164,7 +221,10 @@ class PacedWriter:
 
     async def _run(self):
         try:
-            while self._backlog.size and not self._writer.is_closing():
+            while (self._backlog.size or self.held) and not self._writer.is_closing():
+                if self.held:
+                    await self.hold.passed()
+                    continue
                 pace = self.pace
                 if not _limited(pace):
                     size = min(self._backlog.size, MAX_PIECE)
@@ -174,6 +234,8 @@ class PacedWriter:
                         continue
                     if self._writer.is_closing():
                         break
+                    if self.held:
+                        continue
                 self._writer.write(self._backlog.take(size))
                 self._room.set()
                 self._on_progress()
@@ -217,9 +279,14 @@ class RulePaces:
 
 
 class ConnectionSpeed:
-    def __init__(self, reader, writer, paces):
+    def __init__(self, reader, writer, paces, client=None, hold=None):
         self.reader = reader
         self.writer = writer
+        self.client = client
+        self.hold = hold
+        self.target = None
+        self.internet_check = False
+        self.cut = False
         self.paces = paces
         self.scope = None
         self.rules = {}
@@ -282,11 +349,12 @@ class SpeedLimits:
         io = handler.transports.get(handler.client)
         if not isinstance(io, ConnectionIO) or not isinstance(io.writer, asyncio.StreamWriter):
             return
-        reader = PacedReader(io.reader)
-        writer = PacedWriter(io.writer, handler.timeout_watchdog.register_activity)
+        hold = Hold(io.reader, io.writer)
+        reader = PacedReader(io.reader, hold)
+        writer = PacedWriter(io.writer, handler.timeout_watchdog.register_activity, hold)
         io.reader = reader
         io.writer = writer
-        self.links[handler.client.id] = ConnectionSpeed(reader, writer, self.paces)
+        self.links[handler.client.id] = ConnectionSpeed(reader, writer, self.paces, handler.client, hold)
 
     def detach(self, client_id):
         link = self.links.get(client_id)

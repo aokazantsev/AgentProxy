@@ -139,6 +139,17 @@ def tls_failure_record(data, device=None):
         client=client.peername[0] if client.peername else "", device=device)
 
 
+def unanswered_record(client, target, started, error, device=None):
+    method, scheme, host, port, path = target
+    now = time.time()
+    started = started or now
+    shown = host if port == (443 if scheme == "https" else 80) and method != "CONNECT" else "{0}:{1}".format(host, port)
+    return FlowRecord(
+        duration_ms=int((now - started) * 1000), id=str(uuid.uuid4()), started=started, method=method, scheme=scheme,
+        host=host, port=port, path=path, url="{0}://{1}{2}".format(scheme, shown, path), request_headers=[],
+        error=error, client=client.peername[0] if client.peername else "", device=device)
+
+
 def connect_failure(response):
     if response is None:
         return CONNECT_FAILED
@@ -265,6 +276,12 @@ class Recorder:
 
     async def http_connect_error(self, flow):
         await self._save(flow, connect_failure(flow.response))
+
+    def unanswered(self, client, target, started, error):
+        try:
+            self.store.insert(unanswered_record(client, target, started, error, self.device_of(client)))
+        except Exception:
+            log.exception("unanswered request not recorded")
 
     def tls_failed_client(self, data):
         server = data.context.server

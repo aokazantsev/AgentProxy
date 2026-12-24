@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 
 from .deviceports import SERIAL_PATTERN, DevicePortError, valid_serial
@@ -17,6 +18,10 @@ ERROR_CHARS = 300
 PROXY_OFF = ("", "null", ":0")
 ACTIONS = ("enable", "disable", "status")
 NO_REVERSE_MARKERS = ("not found", "no such reverse", "nothing to remove")
+WIFI_OFF_SECONDS = 2
+WIFI_WAIT_SECONDS = 25
+WIFI_POLL_SECONDS = 1
+WIFI_CAPABILITIES = re.compile(r"^\s*NetworkAgentInfo.*?Transports: [A-Z_|&]*\bWIFI\b[A-Z_|& ]* Capabilities: (\S+)", re.M)
 ADB_PATH_HOWTO = ("write the path with forward slashes (C:/Android/platform-tools/adb.exe): a single backslash breaks "
                   "settings.json; the engine reads the file at start, so restart it from the tray menu after the edit")
 
@@ -88,6 +93,18 @@ def parse_devices(text):
     return devices
 
 
+def adb_over_network(serial):
+    return ":" in serial or "_adb-tls-connect" in serial
+
+
+def wifi_state(connectivity):
+    for found in WIFI_CAPABILITIES.finditer(connectivity):
+        capabilities = found.group(1).split("&")
+        if "INTERNET" in capabilities:
+            return "validated" if "VALIDATED" in capabilities else "not_validated"
+    return "not_connected"
+
+
 def device_is_proxy_off(value):
     return value.strip() in PROXY_OFF
 
@@ -141,6 +158,30 @@ class DeviceControl:
                 log.info("device proxy %s: proxy %s, reverse %s, pc port %s", action, self._proxy_kind(answer),
                          "on" if answer["reverse_active"] else "off", target or port)
             return answer
+
+    def reconnect_wifi(self, serial):
+        if adb_over_network(serial):
+            raise DeviceError("the device is connected to adb over the network, turning its Wi-Fi off would lose it: "
+                              "connect it by USB, or use offline", "adb over the network")
+        with self.lock:
+            self.adb = self.finder(self.get_settings().adb_path)
+            if self._global_setting(serial, "wifi_on") == "0":
+                raise DeviceError("Wi-Fi is off on the device: turn it on and repeat, or use offline", "wifi off")
+            self._adb(serial, "shell", "svc", "wifi", "disable")
+        time.sleep(WIFI_OFF_SECONDS)
+        try:
+            with self.lock:
+                self._adb(serial, "shell", "svc", "wifi", "enable")
+        except DeviceError as error:
+            raise DeviceError("Wi-Fi may be left off on the device, turn it on (svc wifi enable): {0}".format(error),
+                              error.kind)
+        deadline = time.monotonic() + WIFI_WAIT_SECONDS
+        while True:
+            with self.lock:
+                state = wifi_state(self._adb(serial, "shell", "dumpsys", "connectivity")[1])
+            if state != "not_connected" or time.monotonic() >= deadline:
+                return state
+            time.sleep(WIFI_POLL_SECONDS)
 
     def release(self):
         with self.lock:
@@ -247,7 +288,10 @@ class DeviceControl:
         return "device {0} is in state {1}, not ready: wait a few seconds and repeat, or replug it".format(serial, state)
 
     def _proxy_value(self, serial):
-        _, text = self._adb(serial, "shell", "settings", "get", "global", "http_proxy")
+        return self._global_setting(serial, "http_proxy")
+
+    def _global_setting(self, serial, name):
+        _, text = self._adb(serial, "shell", "settings", "get", "global", name)
         return text.strip().splitlines()[-1] if text.strip() else ""
 
     def _reverse_target(self, serial, port):

@@ -100,6 +100,8 @@ class CharlesYield:
         self.service.listen_epoch += 1
         self.set_listening(False)
         self.service.proxy_running = False
+        if self.service.network is not None:
+            self.service.network.reset(reason=", charles pause")
         released = await self._device("release", self.service.device.release)
         if released is not None:
             self.released = released

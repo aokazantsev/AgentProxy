@@ -194,7 +194,7 @@ def test_status_tool_calls_is_a_copy(service):
 def test_counted_tool_names_match_site_catalog():
     assert TOOL_NAMES == {
         "proxy_status", "list_flows", "get_flow", "wait_for_flow", "list_events", "send_event", "wait_for_event",
-        "clear_flows", "list_rules", "add_rule", "update_rule", "delete_rule", "device_proxy", "check_connection",
+        "clear_flows", "list_rules", "add_rule", "update_rule", "delete_rule", "device_proxy", "device_network", "check_connection",
         "read_log",
     }
     assert all(re.fullmatch(r"[a-z0-9_]{1,44}", name) for name in TOOL_NAMES)

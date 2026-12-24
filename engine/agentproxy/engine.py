@@ -24,6 +24,7 @@ from .guard import OwnPortsGuard
 from .eventrules import EventStreams
 from .injector import StreamLookup, WebSocketInjector
 from .monitorpins import MonitorPins
+from .network import DeviceNetwork
 from .recorder import Recorder
 from .rewriter import Rewriter
 from .speed import SpeedLimits, install as install_speed_limits
@@ -170,13 +171,16 @@ async def serve(current, data_dir, parent_pid):
     install_speed_limits(speeds)
     install_body_cutting()
     events = EventStreams()
-    master.addons.add(Rewriter(rules, streams, speeds, events, ports.device_of_client))
     recorder = Recorder(store, current.max_body_bytes, FlowLog(), ports.device_of_client)
+    network = DeviceNetwork(speeds, ports.device_of_client, ports.port_of, recorder.unanswered)
+    master.addons.add(network)
+    master.addons.add(Rewriter(rules, streams, speeds, events, ports.device_of_client))
     master.addons.add(recorder)
     service.injector = WebSocketInjector(master, recorder)
     service.streams = StreamLookup(streams, recorder)
     service.speeds = speeds
     service.events = events
+    service.network = network
     loop = asyncio.get_running_loop()
     service.device.ports = DeviceListeners(
         ports, lambda device_ports: master.options.update(mode=proxy_modes(device_ports)),

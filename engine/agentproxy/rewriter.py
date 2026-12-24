@@ -10,6 +10,7 @@ from .bodies import CHARSET, SLOW_CHARSETS, TEXT_CHARSETS
 from .cutter import CUT_MARK, NO_BODY, BodyCutter, cut_point
 from .eventrules import INCOMING, OUTGOING, EventChanger, EventStreams, SseEditor
 from .guard import OWN_PORT_MARK
+from .network import NETWORK_MARK
 from .recorder import is_event_stream, is_websocket_handshake
 from .rules import (APPLIED_MARK, EVENTS_MARK, MAX_DELAY_MS, MAX_FILE_BYTES, NO_REQUEST_STREAM_MARK,
                     NO_RESPONSE_STREAM_MARK, PLAN_MARK, TERMINAL_ACTIONS, RuleError, changes_body, limits_speed,
@@ -318,7 +319,7 @@ class Rewriter:
         self.edits = asyncio.Semaphore(PARALLEL_EDITS)
 
     def http_connect(self, flow):
-        if flow.metadata.get(OWN_PORT_MARK):
+        if flow.metadata.get(OWN_PORT_MARK) or flow.metadata.get(NETWORK_MARK):
             return
         if self.rules.may_answer(flow.request.host, self.device_of(flow.client_conn)):
             from mitmproxy import http
@@ -371,7 +372,7 @@ class Rewriter:
             _entry(flow, rule)["limited"] = scope
 
     async def requestheaders(self, flow):
-        if flow.metadata.get(OWN_PORT_MARK):
+        if flow.metadata.get(OWN_PORT_MARK) or flow.metadata.get(NETWORK_MARK):
             return
         request = flow.request
         plan = self.rules.plan(request.pretty_host, request.path, request.method, request.pretty_url,
