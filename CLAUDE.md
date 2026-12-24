@@ -254,6 +254,10 @@
   `device` там занят). У правила — область `device`, без неё правило действует на все устройства и ПК; `clear_flows`
   и `delete_rule all=true` принимают `device`. Пауза под Charles снимает и возвращает прокси каждому устройству на его
   порт; журнал пишет порт ПК, не серийник.
+- Сеть устройства (2.3): `network.py`, инструмент `device_network`, аддон `DeviceNetwork` перед `Rewriter`. Состояние — в
+  памяти, по `serial`; сбрасывают `device_proxy enable`/`disable`, пауза Charles, перезапуск. `offline` и `no_internet` —
+  `abort` соединений и `flow.kill`; `silent` — `Hold` в `speed.py` держит чтение и запись, предел `StreamReader` поднят до
+  32 МБ, чтобы видеть уход клиента. Проверка интернета Android (`is_internet_check`) идёт без расшифровки.
 - Монитор (`web/index.html`, `MonitorHandler`) — статическая страница без сборки, всё на клиенте по `GET /api/flows?limit=300`:
   виды «список», «группы одинаковых», «дерево», фильтры, сортировка; выбор вида и фильтров — `localStorage` браузера.
   Закреплённые хосты — в движке (`monitorpins.py`, `monitor.json`, `GET`/`POST /api/monitor/pins`, атомарная запись,
