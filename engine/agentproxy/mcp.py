@@ -2,10 +2,10 @@ import asyncio
 import json
 import logging
 
-from . import APP_NAME, VERSION
+from . import APP_NAME, VERSION, calls
 from .dsh import integration as dsh_integration
 from .opencode import integration as opencode_integration
-from .service import UNTRUSTED_NOTE, ToolError, call_tool, public_tools
+from .service import UNTRUSTED_NOTE, ToolError, public_tools
 
 log = logging.getLogger("agentproxy.mcp")
 
@@ -79,16 +79,16 @@ def negotiate(requested):
     return LATEST_PROTOCOL
 
 
-async def handle_message(service, message):
+async def handle_message(service, message, user_agent=None):
     try:
-        return await _dispatch(service, message)
+        return await _dispatch(service, message, user_agent)
     except Exception:
         log.exception("MCP message failed")
         request_id = message.get("id") if isinstance(message, dict) else None
         return _error(request_id, INTERNAL_ERROR, "internal error: read_log (source engine) has the details")
 
 
-async def _dispatch(service, message):
+async def _dispatch(service, message, user_agent):
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or "method" not in message:
         return _error(message.get("id") if isinstance(message, dict) else None, INVALID_REQUEST, "invalid request")
     method = message["method"]
@@ -99,6 +99,7 @@ async def _dispatch(service, message):
     if not isinstance(params, dict):
         return _error(request_id, INVALID_PARAMS, "params must be an object")
     if method == "initialize":
+        calls.connected(params.get("clientInfo"), user_agent)
         return _result(request_id, {
             "protocolVersion": negotiate(params.get("protocolVersion")),
             "capabilities": {"tools": {"listChanged": False}},
@@ -116,7 +117,7 @@ async def _dispatch(service, message):
             return _error(request_id, INVALID_PARAMS, "arguments must be an object")
         service.count_tool_call(name)
         try:
-            result = await call_tool(service, name, arguments)
+            result = await calls.tracked_call(service, name, arguments, calls.MCP, user_agent)
         except ToolError as error:
             return _result(request_id, {"content": [{"type": "text", "text": str(error)}], "isError": True})
         except Exception as error:
@@ -129,7 +130,7 @@ async def _dispatch(service, message):
     return _error(request_id, METHOD_NOT_FOUND, "method {0} not found".format(method))
 
 
-async def handle_body(service, body):
+async def handle_body(service, body, user_agent=None):
     try:
         payload = json.loads(body.decode("utf-8") if isinstance(body, bytes) else body)
     except (ValueError, UnicodeDecodeError, RecursionError):
@@ -137,7 +138,7 @@ async def handle_body(service, body):
     if isinstance(payload, list):
         if not payload:
             return _error(None, INVALID_REQUEST, "empty batch")
-        responses = [await handle_message(service, item) for item in payload]
+        responses = [await handle_message(service, item, user_agent) for item in payload]
         responses = [item for item in responses if item is not None]
         return responses or None
-    return await handle_message(service, payload)
+    return await handle_message(service, payload, user_agent)

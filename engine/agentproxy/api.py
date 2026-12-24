@@ -7,11 +7,11 @@ import os
 import tornado.log
 import tornado.web
 
-from . import mcp
+from . import calls, mcp
 from .claude import hooks as claude_hooks
 from .guard import PROXIED_HEADER
 from .monitorpins import PinError, PinStorageError
-from .service import NotFound, ToolError, call_tool
+from .service import NotFound, ToolError
 
 log = logging.getLogger("agentproxy.api")
 
@@ -30,6 +30,8 @@ def allowed_origins(port):
 
 def log_request(handler):
     status = handler.get_status()
+    if status == 405 and handler.request.path == "/mcp":
+        return
     if status < 400 or status == 503:
         write = tornado.log.access_log.info
     elif status < 500:
@@ -88,7 +90,8 @@ class BaseHandler(tornado.web.RequestHandler):
 
     async def run_tool(self, name, arguments):
         try:
-            self.write_json(await call_tool(self.service, name, arguments))
+            self.write_json(await calls.tracked_call(self.service, name, arguments, calls.HTTP,
+                                                     self.request.headers.get("User-Agent")))
         except asyncio.CancelledError:
             self.write_json({"error": mcp.STOPPING_MESSAGE}, 503)
         except ToolError as error:
@@ -246,7 +249,8 @@ class ShutdownHandler(BaseHandler):
 class McpHandler(BaseHandler):
     async def post(self):
         try:
-            response = await mcp.handle_body(self.service, self.request.body)
+            response = await mcp.handle_body(self.service, self.request.body,
+                                             self.request.headers.get("User-Agent"))
         except asyncio.CancelledError:
             self.write_json(mcp.stopping_error(self.request.body), 503)
             return
@@ -278,6 +282,7 @@ class PromptHookHandler(BaseHandler):
 
 class MonitorHandler(BaseHandler):
     def get(self):
+        calls.monitor_opened()
         self.set_header("Content-Type", "text/html; charset=utf-8")
         self.set_header("Cache-Control", "no-store")
         with open(os.path.join(WEB_DIR, "index.html"), "rb") as stream:

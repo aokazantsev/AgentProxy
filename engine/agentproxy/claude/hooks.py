@@ -8,15 +8,19 @@ from . import integration
 from .sessions import SeenVersions
 
 STATUS_TIMEOUT_SECONDS = 1.5
+STATUS_CLIENT = "agentproxy-cli/" + VERSION
 
 
-def fetch_status(env):
+def fetch_status(env, on_error=None):
     url = "http://127.0.0.1:{0}/api/status".format(env.api_port)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(url, timeout=STATUS_TIMEOUT_SECONDS) as response:
+        request = urllib.request.Request(url, headers={"User-Agent": STATUS_CLIENT})
+        with opener.open(request, timeout=STATUS_TIMEOUT_SECONDS) as response:
             return json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, OSError, ValueError):
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        if on_error is not None:
+            on_error(error)
         return None
 
 

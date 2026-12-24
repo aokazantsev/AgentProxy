@@ -4,6 +4,7 @@ import re
 from agentproxy import rules, settings
 from agentproxy.claude import integration
 from agentproxy.network import STATES
+from agentproxy.logreader import SOURCES
 from agentproxy.service import FLOW_KINDS, RULE_PROPERTIES, RULES_REFERENCE, TOOLS
 
 ENGINE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agentproxy")
@@ -59,7 +60,7 @@ def test_skill_mentions_every_tool():
 
 
 def test_names_in_texts_exist_in_schemas_or_answers():
-    known = schema_names() | NOT_FIELDS | set(rules.VIEW_FIELDS)
+    known = schema_names() | NOT_FIELDS | set(rules.VIEW_FIELDS) | set(SOURCES)
     for fields in ANSWER_FIELDS.values():
         known |= set(fields)
     for name, text in documents().items():

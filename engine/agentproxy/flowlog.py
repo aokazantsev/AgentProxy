@@ -1,5 +1,6 @@
 import logging
 
+from .repeats import Repeats, summary_text
 from .rules import APPLIED_MARK
 
 log = logging.getLogger("agentproxy.flows")
@@ -9,6 +10,7 @@ EVERY_NTH = 50
 MAX_KEYS = 500
 HOST_CHARS = 100
 REASON_CHARS = 200
+DIRECT_TLS = "tls without CONNECT on a proxy port failed: the client does not use it as a proxy"
 
 
 def clean(text, limit):
@@ -55,6 +57,7 @@ def _has_problem(entry):
 class FlowLog:
     def __init__(self):
         self.throttle = Throttle()
+        self.tls_repeats = Repeats()
 
     def saved(self, flow, seq, error=None):
         if seq is None or flow.request is None:
@@ -83,10 +86,18 @@ class FlowLog:
     def tls_failed(self, record, seq):
         if seq is None:
             return
-        number = self.throttle.count(("tls", clean(record.error, REASON_CHARS)))
-        if number:
-            log.warning("tls #%s CONNECT %s: %s%s", seq, clean(record.host, HOST_CHARS), clean(record.error, REASON_CHARS),
-                        self._nth(number))
+        host, reason = clean(record.host, HOST_CHARS), clean(record.error, REASON_CHARS)
+        if self.tls_repeats.is_first((host, reason)):
+            log.warning("tls #%s CONNECT %s: %s", seq, host, reason)
+
+    def tls_without_connect(self):
+        if self.tls_repeats.is_first(DIRECT_TLS):
+            log.warning(DIRECT_TLS)
+
+    def flush(self, everything=False):
+        for key, count, since, last in self.tls_repeats.summaries(everything):
+            text = key if isinstance(key, str) else "tls CONNECT {0}: {1}".format(*key)
+            log.warning("%s: %s", text, summary_text(count, since, last))
 
     @staticmethod
     def _nth(number):

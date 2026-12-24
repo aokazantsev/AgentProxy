@@ -362,7 +362,8 @@ def _nullable(properties):
 RULES_REFERENCE = ("Before the first add_rule or update_rule of a task and when a rule did not apply, read rules.md "
                    "of the agentproxy skill (~/.claude/skills/agentproxy/rules.md, or skills/agentproxy under "
                    "CLAUDE_CONFIG_DIR; in DeepSeek Harness ~/.dsh/skills/agentproxy/rules.md, or skills/agentproxy "
-                   "under DSH_HOME): conditions, encodings, CORS, limits, notes on flows.")
+                   "under DSH_HOME; in OpenCode ~/.config/opencode/skills/agentproxy/rules.md, or skills/agentproxy "
+                   "under OPENCODE_CONFIG_DIR): conditions, encodings, CORS, limits, notes on flows.")
 
 RULE_NOTE = ("Rules apply to new requests at once, survive engine restarts and stay until deleted: delete or "
              "disable them when the task is done. Every flow lists the rules applied to it in its rules field.")
@@ -710,8 +711,9 @@ class ProxyService:
             level = level.lower()
             if level not in logreader.LEVELS:
                 raise ToolError("level must be one of {0}".format(", ".join(logreader.LEVELS)))
-            if source != "engine":
-                raise ToolError("level applies to the engine journal only: tray lines carry no level")
+            if source not in logreader.LEVEL_SOURCES:
+                raise ToolError("level applies only to {0}: lines of other journals carry no level".format(
+                    " and ".join(logreader.LEVEL_SOURCES)))
         lines = _int(arguments, "lines", DEFAULT_LOG_LINES, 1, MAX_LOG_LINES)
         since = _int(arguments, "since_minutes", low=0, high=60 * 24 * 365)
         return logreader.read(self.data_dir, source, lines, level, _str(arguments, "contains"), since)
@@ -1211,7 +1213,9 @@ TOOLS = [
         "inputSchema": {"type": "object", "required": ["action"], "properties": {
             "action": {"type": "string", "enum": ["enable", "disable", "status"]},
             "via": {"type": "string", "enum": list(VIAS), "description": "Only with enable: the way of the app traffic, "
-                                                                         "default wifi (usb for an emulator)"},
+                                                                         "default wifi (usb for an emulator). Over usb "
+                                                                         "requests pass even with Wi-Fi off; to see the "
+                                                                         "app without a network add device_network offline"},
             "serial": {"type": "string", "description": "adb serial of the device (adb devices); needed only when "
                                                         "several are connected"}}},
         "handler": "device_proxy",
@@ -1261,16 +1265,18 @@ TOOLS = [
     {
         "name": "read_log",
         "description": "AgentProxy's own journals, oldest first: engine (what the proxy did: rule outcomes, rule "
-                       "changes, refused calls, failed flows, TLS refusals, errors, restarts) or tray (the tray "
-                       "program: engine start, exit codes, restarts, updates). Use it before blaming the app or "
+                       "changes, refused calls, failed flows, TLS refusals, errors, restarts, where a stuck engine was), tray (the tray "
+                       "program: engine start, exit codes, restarts, updates), cli (command line, agent integrations, "
+                       "session start hook), calls (which agent called which tool: field names, values only of enum fields) or setup (install, "
+                       "update, uninstall). Use it before blaming the app or "
                        "the server when a request is not in the history, a rule did not apply or an answer is not "
                        "what a rule should give. Rotated files are read too; oldest is the first line time. "
                        + LOG_NOTE,
         "inputSchema": {"type": "object", "properties": {
-            "source": {"type": "string", "enum": ["engine", "tray"], "description": "Default engine"},
+            "source": {"type": "string", "enum": list(logreader.SOURCES), "description": "Default engine"},
             "lines": {"type": "integer", "description": "Last N matching entries, 1..500, default 100"},
             "level": {"type": "string", "enum": ["info", "warning", "error"],
-                      "description": "Minimum level; engine only"},
+                      "description": "Minimum level; engine and cli only"},
             "contains": {"type": "string", "description": "Only entries with this text, case-insensitive"},
             "since_minutes": {"type": "integer", "description": "Only entries of the last N minutes; answers carry "
                                                                 "now in the journal's local time"}}},

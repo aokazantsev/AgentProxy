@@ -10,9 +10,10 @@ import socket
 import sys
 import threading
 import time
+import warnings
 from dataclasses import replace
 
-from . import VERSION, logs, paths
+from . import VERSION, calls, logs, paths
 from . import settings as settings_module
 from .api import make_app
 from .charles import PAUSED_FOR, CharlesYield, charles_running
@@ -27,6 +28,7 @@ from .injector import StreamLookup, WebSocketInjector
 from .monitorpins import MonitorPins
 from .network import DeviceNetwork
 from .recorder import Recorder
+from .repeats import FLUSH_SECONDS, ProxyNoise
 from .rewriter import Rewriter
 from .speed import SpeedLimits, install as install_speed_limits
 from .rules import MAX_FILE_BYTES, RuleSet
@@ -34,6 +36,7 @@ from .service import ProxyService
 from .store import FlowStore
 from .streamhost import StreamHost
 from .wifi import PcNetwork, WifiRoutes
+from .watchdog import RUNTIME_FILE, Watchdog, report_previous_run
 from .wifilink import WifiLink
 
 log = logging.getLogger("agentproxy.engine")
@@ -42,7 +45,6 @@ EXIT_OK = 0
 EXIT_CRASH = 1
 EXIT_PORT_BUSY = 3
 EXIT_DATA_DIR = 4
-RUNTIME_FILE = "engine-runtime.json"
 LOCAL_HOST = "127.0.0.1"
 PROBE_INTERVAL_SECONDS = 5
 STARTUP_PROBE_SECONDS = 0.25
@@ -112,6 +114,13 @@ async def probe_proxy(service):
             service.proxy_running = running
         seen_listening = seen_listening or running or bool(service.paused_for)
         await asyncio.sleep(PROBE_INTERVAL_SECONDS if seen_listening else STARTUP_PROBE_SECONDS)
+
+
+async def flush_repeats(journals):
+    while True:
+        await asyncio.sleep(FLUSH_SECONDS)
+        for journal in journals:
+            journal.flush()
 
 
 async def watch_wifi(service):
@@ -189,7 +198,10 @@ async def serve(current, data_dir, parent_pid):
     install_speed_limits(speeds)
     install_body_cutting()
     events = EventStreams()
-    recorder = Recorder(store, current.max_body_bytes, FlowLog(), ports.device_of_client)
+    flow_log = FlowLog()
+    noise = ProxyNoise()
+    noise.attach()
+    recorder = Recorder(store, current.max_body_bytes, flow_log, ports.device_of_client)
     network = DeviceNetwork(speeds, ports.device_of_client, ports.port_of, recorder.unanswered)
     master.addons.add(network)
     master.addons.add(Rewriter(rules, streams, speeds, events, ports.device_of_client))
@@ -213,11 +225,14 @@ async def serve(current, data_dir, parent_pid):
     context = {"service": service, "token": token, "shutdown": shutdown, "pins": MonitorPins(data_dir),
                "claude_env": integration.detect(use_cli=False)}
     server = make_app(context).listen(current.api_port, address=LOCAL_HOST, xheaders=False)
-    runtime_path = write_runtime(data_dir, {"token": token})
+    runtime_path = write_runtime(data_dir, {"token": token, "pid": os.getpid(), "started": time.time()})
+    watchdog = Watchdog(data_dir)
+    watchdog.start()
     if parent_pid:
         watch_parent(parent_pid, shutdown)
     prober = asyncio.ensure_future(probe_proxy(service))
     wifi_watcher = asyncio.ensure_future(watch_wifi(service))
+    background = [asyncio.ensure_future(watchdog.run()), asyncio.ensure_future(flush_repeats((flow_log, noise)))]
     yielder = None
     if current.yield_to_charles:
         watcher = CharlesYield(service, lambda on: master.options.update(server=on),
@@ -231,12 +246,17 @@ async def serve(current, data_dir, parent_pid):
     finally:
         prober.cancel()
         wifi_watcher.cancel()
+        for task in background:
+            task.cancel()
         if yielder is not None:
             yielder.cancel()
         server.stop()
         await close_proxy_ports(master)
         streams.stop()
         store.close()
+        for journal in (flow_log, noise):
+            journal.flush(everything=True)
+        watchdog.stop()
         if os.path.exists(runtime_path):
             os.remove(runtime_path)
         log.info("engine stopped after %s s", int(time.time() - service.started_at))
@@ -253,8 +273,10 @@ def main(argv=None):
         sys.stderr.write("data dir unavailable: {0}\n".format(error))
         return EXIT_DATA_DIR
     logs.setup(data_dir)
+    calls.setup(data_dir)
+    warnings.filterwarnings("ignore", module=r"OpenSSL\.crypto")
     import mitmproxy.version
-    log.info("AgentProxy engine %s starting: python %s, mitmproxy %s, %s, user %s, data %s", VERSION,
+    log.info("AgentProxy engine %s starting: pid %s, python %s, mitmproxy %s, %s, user %s, data %s", VERSION, os.getpid(),
              platform.python_version(), mitmproxy.version.VERSION, platform.platform(),
              os.environ.get("USERNAME", "?"), data_dir)
     current, problems = settings_module.load(data_dir)
@@ -267,6 +289,7 @@ def main(argv=None):
             log.error("PORT BUSY: %s port %s:%s is in use (%s); change it in settings.json or close the program "
                       "holding it", name, LOCAL_HOST, port, problem)
             return EXIT_PORT_BUSY
+    report_previous_run(data_dir)
     try:
         asyncio.run(serve(current, data_dir, args.parent_pid))
     except SystemExit as stop:

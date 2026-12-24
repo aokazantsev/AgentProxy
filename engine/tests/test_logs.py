@@ -108,7 +108,7 @@ def test_read_log_tool_validates_arguments(tmp_path):
     write_engine_log(str(tmp_path))
     answer = asyncio.run(call_tool(service, "read_log", {"level": "WARNING", "lines": "1"}))
     assert answer["returned"] == 1 and "ERROR" in answer["text"]
-    for arguments in ({"source": "cli"}, {"level": "debug"}, {"source": "tray", "level": "error"}, {"lines": 0},
+    for arguments in ({"source": "nope"}, {"level": "debug"}, {"source": "tray", "level": "error"}, {"lines": 0},
                       {"lines": 501}, {"since_minutes": -1}):
         with pytest.raises(ToolError):
             asyncio.run(call_tool(service, "read_log", arguments))
@@ -119,7 +119,7 @@ def test_tool_refusal_is_logged(tmp_path, caplog):
     service = make_service(tmp_path)
     with caplog.at_level(logging.WARNING, logger="agentproxy.service"):
         with pytest.raises(ToolError):
-            asyncio.run(call_tool(service, "read_log", {"source": "cli"}))
+            asyncio.run(call_tool(service, "read_log", {"source": "nope"}))
     assert any("read_log refused: source must be one of" in record.getMessage() for record in caplog.records)
 
 
@@ -292,7 +292,7 @@ def test_engine_journals_refusals_and_rule_changes(engine):
 
 
 def test_log_endpoint_rejects_bad_arguments(engine):
-    assert read_log_api(engine, "?source=cli")[0] == 400
+    assert read_log_api(engine, "?source=nope")[0] == 400
     assert read_log_api(engine, "?source=tray&level=error")[0] == 400
     status, answer = read_log_api(engine, "?source=tray")
     assert status == 200 and answer["returned"] == 0
@@ -308,3 +308,27 @@ def test_describe_rule_names_the_cut_point():
     assert flowlog.describe_rule({"action": "cut", "path": "/v", "after_bytes": 1000}) == "cut, after_bytes 1000"
     assert flowlog.describe_rule({"action": "cut", "path": "/v", "after_percent": 40,
                                   "download_kbps": 500}) == "cut, download_kbps 500, after_percent 40"
+
+
+def test_reader_joins_setup_journals_by_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(logreader.tempfile, "gettempdir", lambda: str(tmp_path))
+    (tmp_path / "AgentProxy-setup.log").write_text("2026-12-02 10:00:00  installed\n", encoding="utf-8")
+    (tmp_path / "AgentProxy-uninstall.log").write_text("2026-12-01 10:00:00  removed\n", encoding="utf-8")
+    answer = logreader.read(str(tmp_path / "data"), "setup", 10)
+    assert answer["text"].splitlines() == ["2026-12-01 10:00:00  removed", "2026-12-02 10:00:00  installed"]
+
+
+def test_reader_filters_command_line_journal_by_level(tmp_path):
+    (tmp_path / "cli.log").write_text("2026-12-02 10:00:00  INFO  a: x\n2026-12-02 10:00:01  WARNING a: y\n",
+                                      encoding="utf-8")
+    assert logreader.read(str(tmp_path), "cli", 10, "warning")["text"].endswith("a: y")
+
+
+def test_used_up_rule_is_journaled_once(tmp_path, caplog):
+    from agentproxy.rules import RuleSet
+    rules = RuleSet(str(tmp_path))
+    rule_id = rules.add({"action": "respond", "host": "example.com", "body": "x", "times": 2})["id"]
+    with caplog.at_level(logging.INFO, logger="agentproxy.rules"):
+        for _ in range(4):
+            rules.plan("example.com", "/", "GET", "http://example.com/")
+    assert len([1 for record in caplog.records if "rule {0} used up: times 2".format(rule_id) in record.getMessage()]) == 1

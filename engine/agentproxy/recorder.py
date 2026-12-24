@@ -286,6 +286,8 @@ class Recorder:
     def tls_failed_client(self, data):
         server = data.context.server
         if not (server and server.address):
+            if self.flow_log is not None:
+                self.flow_log.tls_without_connect()
             return
         record = tls_failure_record(data, self.device_of(data.context.client))
         try:

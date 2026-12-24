@@ -4,7 +4,7 @@ import logging
 import sys
 import time
 
-from . import VERSION, logs, paths
+from . import VERSION, calls, logs, paths
 from .claude import hooks, integration
 from .claude.jsonfile import JsonFileError
 from .dsh import integration as dsh_integration
@@ -135,11 +135,28 @@ def command_firewall(args):
     return EXIT_OK if state == ALLOWED else EXIT_FAILED
 
 
+def log_silent_engine(error):
+    logging.getLogger("agentproxy.cli").warning(
+        "session-start hook: engine did not answer on the API port, the session was told so: %s", error)
+
+
+def command_calls(args):
+    emit(calls.summary(paths.data_dir(), args.days))
+    return EXIT_OK
+
+
+def positive(text):
+    value = int(text)
+    if not 1 <= value <= 3660:
+        raise argparse.ArgumentTypeError("must be 1..3660")
+    return value
+
+
 def command_hook(args):
     env = integration.detect(use_cli=False)
     hook_input = read_hook_input()
     try:
-        context = hooks.session_start_context(env, hook_input, hooks.fetch_status(env))
+        context = hooks.session_start_context(env, hook_input, hooks.fetch_status(env, log_silent_engine))
     except Exception as error:
         logging.getLogger("agentproxy.cli").exception("session-start hook failed")
         context = "AgentProxy {0}: хук старта сессии упал ({1}), подробности в {2}\\cli.log.".format(
@@ -165,12 +182,15 @@ def main(argv=None):
     opencode.add_argument("action", choices=["install", "uninstall", "refresh", "status"])
     firewall = sub.add_parser("firewall", help="Windows Firewall rule that lets devices in over Wi-Fi")
     firewall.add_argument("action", choices=["allow", "status", "remove"])
+    calls_parser = sub.add_parser("calls", help="which tools, fields and agents were used, from calls.log, as JSON")
+    calls_parser.add_argument("--days", type=positive, default=30)
     hook = sub.add_parser("hook", help="entry point for Claude Code hooks")
     hook.add_argument("event", choices=["session-start"])
     args = parser.parse_args(argv)
     logs.setup(paths.ensure(paths.data_dir()), file_name="cli.log")
     handlers = {"status": command_status, "claude": command_claude, "dsh": command_dsh,
-                "opencode": command_opencode, "firewall": command_firewall, "hook": command_hook}
+                "opencode": command_opencode, "firewall": command_firewall, "hook": command_hook,
+                "calls": command_calls}
     return handlers[args.command](args)
 
 

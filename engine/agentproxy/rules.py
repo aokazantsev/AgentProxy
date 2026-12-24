@@ -659,8 +659,7 @@ class RuleSet:
                 if "times" in rule and state["hits"] >= rule["times"]:
                     continue
                 if rule["action"] != "cut":
-                    state["hits"] += 1
-                    state["last_applied"] = now
+                    self._hit(rule, state, now)
                 chosen.append(copy.deepcopy(rule))
                 if rule["action"] in TERMINAL_ACTIONS:
                     break
@@ -676,9 +675,16 @@ class RuleSet:
             state = self._state.setdefault(rule_id, {"hits": 0})
             if "times" in rule and state["hits"] >= rule["times"]:
                 return False
-            state["hits"] += 1
-            state["last_applied"] = time.time()
+            self._hit(rule, state, time.time())
             return True
+
+    @staticmethod
+    def _hit(rule, state, now):
+        state["hits"] += 1
+        state["last_applied"] = now
+        if state["hits"] == rule.get("times"):
+            log.info("rule %s used up: times %s reached, it does not apply until reset_hits or an engine restart",
+                     rule["id"], rule["times"])
 
     def plan_events(self, host, path, method, url, count=True, websocket=True, device=None):
         chosen = []
@@ -694,8 +700,7 @@ class RuleSet:
                 if "times" in rule and state["hits"] >= rule["times"]:
                     continue
                 if count:
-                    state["hits"] += 1
-                    state["last_applied"] = now
+                    self._hit(rule, state, now)
                 chosen.append(copy.deepcopy(rule))
         return chosen
 

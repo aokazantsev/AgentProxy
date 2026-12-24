@@ -102,3 +102,11 @@ def test_status_counts_a_proxy_paused_for_charles_as_up(monkeypatch, capsys):
     answer = json.loads(capsys.readouterr().out)
     assert answer["running"] is False and answer["paused"] == "charles"
     assert not cli.is_up({"proxy": {"running": False, "paused": None}}) and not cli.is_up(None)
+
+
+def test_session_hook_journals_why_the_engine_was_silent(cli_env):
+    code, out, _ = run_cli(cli_env, "hook", "session-start", stdin="{}")
+    assert code == 0
+    with open(os.path.join(cli_env["data_dir"], "cli.log"), encoding="utf-8") as stream:
+        text = stream.read()
+    assert "session-start hook: engine did not answer on the API port" in text
