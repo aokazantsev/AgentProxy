@@ -490,6 +490,31 @@ def test_empty_device_is_refused_instead_of_meaning_every_device(device_service,
     assert [rule["id"] for rule in tool(device_service, "list_rules", {})["rules"]] == ["r1", "r2"]
 
 
+@pytest.mark.parametrize("name, arguments", [
+    ("clear_flows", {"serial": XIAOMI}),
+    ("clear_flows", {"device": XIAOMI, "host": "a"}),
+    ("delete_rule", {"all": True, "serial": XIAOMI}),
+    ("delete_rule", {"id": "r1", "serial": XIAOMI}),
+])
+def test_unknown_field_is_refused_and_nothing_is_deleted(device_service, store, caplog, name, arguments):
+    store.insert(make_record(1, device=XIAOMI))
+    store.insert(make_record(2))
+    tool(device_service, "add_rule", {"action": "drop", "host": "a", "device": XIAOMI})
+    tool(device_service, "add_rule", {"action": "drop", "host": "b"})
+    with caplog.at_level(logging.INFO):
+        with pytest.raises(ToolError, match="nothing was deleted.*device"):
+            tool(device_service, name, arguments)
+    assert store.count() == 2
+    assert [rule["id"] for rule in tool(device_service, "list_rules", {})["rules"]] == ["r1", "r2"]
+    assert name + " refused: unknown field" in caplog.text and XIAOMI not in caplog.text
+
+
+def test_a_rule_taken_whole_from_the_list_is_still_accepted(device_service):
+    tool(device_service, "add_rule", {"action": "drop", "host": "a"})
+    [rule] = tool(device_service, "list_rules", {})["rules"]
+    assert tool(device_service, "add_rule", rule)["rule"]["host"] == "a"
+
+
 def test_delete_rule_all_with_device(device_service):
     tool(device_service, "add_rule", {"action": "drop", "host": "a", "device": XIAOMI})
     tool(device_service, "add_rule", {"action": "drop", "host": "b"})

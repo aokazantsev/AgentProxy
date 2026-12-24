@@ -271,6 +271,35 @@ def test_monitor_pins_unreadable_file_is_reported(engine):
     assert status == 500 and "monitor.json" in body["error"]
 
 
+def port_open(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def test_stopping_engine_frees_the_proxy_ports_before_a_stuck_adb_answers(start_engine, tmp_path):
+    slow_adb = tmp_path / "adb.cmd"
+    slow_adb.write_text("@\"%SystemRoot%\\System32\\ping.exe\" -n 11 127.0.0.1 >nul 2>&1\r\n")
+    engine = start_engine(adb_path=str(slow_adb))
+    port = engine["api_port"]
+
+    def ask_device():
+        try:
+            api_get(port, "/api/device", timeout=30)
+        except (OSError, http.client.HTTPException):
+            pass
+    threading.Thread(target=ask_device, daemon=True).start()
+    time.sleep(1)
+    with open(os.path.join(engine["data_dir"], "engine-runtime.json")) as stream:
+        token = json.load(stream)["token"]
+    assert api_post(port, "/api/shutdown", {}, headers={"X-AgentProxy-Token": token})[0] == 200
+    assert wait_until(lambda: not port_open(engine["proxy_port"]), 5)
+    assert engine["process"].poll() is None
+    assert engine["process"].wait(30) == 0
+
+
 def test_shutdown_requires_token(engine):
     port = engine["api_port"]
     status, _ = api_post(port, "/api/shutdown", {}, headers={"X-AgentProxy-Token": "wrong"})

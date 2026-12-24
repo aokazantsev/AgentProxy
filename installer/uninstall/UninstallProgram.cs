@@ -52,6 +52,12 @@ namespace AgentProxy
 
         private static int Confirm(string installDirectory, bool silent)
         {
+            if (RunningApp.IsUninstalling())
+            {
+                UninstallLog.Append("uninstall refused: another uninstall is running");
+                if (!silent) MessageBox.Show("Удаление " + AppIdentity.Name + " уже идёт. Дождись его окончания.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return ExitIncomplete;
+            }
             if (SetupRunning())
             {
                 UninstallLog.Start(installDirectory);

@@ -15,8 +15,9 @@ namespace AgentProxy.Tests
 
         private static readonly string Sandbox = Path.Combine(Path.GetTempPath(), "AgentProxyTests-" + Guid.NewGuid().ToString("N"));
 
-        private static int Main()
+        private static int Main(string[] args)
         {
+            if (args.Length > 0) return 2;
             try
             {
                 Isolate();
@@ -49,6 +50,9 @@ namespace AgentProxy.Tests
                 Run("install folder recognition", InstallFolderRecognition);
                 Run("release versions compare numerically", ReleaseVersionsCompare);
                 Run("install target refusals", TargetRefusals);
+                Run("install target without access is refused", TargetWithoutAccess);
+                Run("uninstall in progress is seen except the own process", UninstallInProgress);
+                Run("second uninstall is refused and keeps the journal", SecondUninstallRefused);
                 Run("uninstaller owns registration", OwnsRegistration);
                 Run("dead registration is not an update", DeadRegistrationIsNotUpdate);
                 Run("autostart default follows the update condition", AutostartDefaultFollowsTheUpdateCondition);
@@ -134,6 +138,7 @@ namespace AgentProxy.Tests
             Redirect(typeof(EngineRuntimeInfo), "FilePath", "engine-runtime.json");
             Redirect(typeof(SetupLog), "FilePath", "setup.log");
             Redirect(typeof(SetupLog), "PreviousFilePath", "setup.old.log");
+            Redirect(typeof(UninstallLog), "FilePath", "uninstall.log");
             SetStaticField(typeof(Usage), "Endpoint", "http://127.0.0.1:9/usage");
         }
 
@@ -951,6 +956,80 @@ namespace AgentProxy.Tests
             {
                 Directory.Delete(root, true);
             }
+        }
+
+        private static void TargetWithoutAccess()
+        {
+            string closed = Path.Combine(Sandbox, "closed-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(closed);
+            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            var rule = new System.Security.AccessControl.FileSystemAccessRule(user, System.Security.AccessControl.FileSystemRights.ListDirectory, System.Security.AccessControl.AccessControlType.Deny);
+            System.Security.AccessControl.DirectorySecurity security = Directory.GetAccessControl(closed);
+            security.AddAccessRule(rule);
+            Directory.SetAccessControl(closed, security);
+            try
+            {
+                string problem = InstallTarget.Validate(closed, null);
+                True(problem != null && problem.StartsWith("Нет доступа к папке"), "refusal names the access: " + problem);
+            }
+            finally
+            {
+                security.RemoveAccessRule(rule);
+                Directory.SetAccessControl(closed, security);
+                Directory.Delete(closed, true);
+            }
+        }
+
+        private static void WithUninstallWorker(Action<System.Diagnostics.Process> check)
+        {
+            string folder = Path.Combine(Sandbox, "worker-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            string exe = Path.Combine(folder, AppIdentity.Name + "Uninstall-" + Guid.NewGuid().ToString("N") + ".exe");
+            File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), exe);
+            var info = new System.Diagnostics.ProcessStartInfo(exe, "-n 60 127.0.0.1");
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            using (System.Diagnostics.Process worker = System.Diagnostics.Process.Start(info))
+            {
+                try
+                {
+                    check(worker);
+                }
+                finally
+                {
+                    worker.Kill();
+                    worker.WaitForExit(5000);
+                }
+            }
+        }
+
+        private static void UninstallInProgress()
+        {
+            Equal(false, RunningApp.IsUninstalling(), "nothing is being removed");
+            WithUninstallWorker(worker =>
+            {
+                Equal(true, RunningApp.IsUninstalling(), "another uninstall");
+                Equal(false, RunningApp.IsUninstalling(worker.Id), "own process does not count");
+            });
+        }
+
+        private static void SecondUninstallRefused()
+        {
+            MethodInfo confirm = typeof(UninstallProgram).GetMethod("Confirm", BindingFlags.Static | BindingFlags.NonPublic);
+            File.WriteAllText(UninstallLog.FilePath, "first uninstall" + Environment.NewLine);
+            object code = null;
+            WithUninstallWorker(worker =>
+            {
+                var second = new System.Threading.Thread(() => code = confirm.Invoke(null, new object[] { Sandbox, true }));
+                second.IsBackground = true;
+                second.Start();
+                True(second.Join(10000), "refused at once");
+            });
+            Equal<object>(2, code, "exit code");
+            string journal = File.ReadAllText(UninstallLog.FilePath);
+            True(journal.StartsWith("first uninstall"), "journal of the first uninstall is kept");
+            True(journal.Contains("uninstall refused: another uninstall is running"), "refusal is in the journal");
+            Equal(false, UninstallLog.StepsSucceeded(), "refusal is not a success");
         }
 
         private static void OwnsRegistration()

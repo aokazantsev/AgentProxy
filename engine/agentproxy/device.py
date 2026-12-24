@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 
 from .deviceports import SERIAL_PATTERN, DevicePortError, valid_serial
 from .flowlog import clean
@@ -124,10 +125,13 @@ class DeviceControl:
             previous_target = self._reverse_target(serial, port)
             had_reverse = previous_target is not None and (action == "disable" or previous_target == target)
             if action == "enable":
-                self._enable(serial, port, target, address, previous_target)
-            elif action == "disable":
-                self._disable(serial, port)
-            answer, port_idle = self._state(serial, port, target, address)
+                with self._undone_on_failure(serial, port, address, previous, previous_target):
+                    self._enable(serial, port, target, address)
+                    answer, port_idle = self._state(serial, port, target, address)
+            else:
+                if action == "disable":
+                    self._disable(serial, port)
+                answer, port_idle = self._state(serial, port, target, address)
             answer["action"] = action
             answer["previous_proxy"] = None if device_is_proxy_off(previous) else previous.strip()
             answer["changed"] = action != "status" and (answer["previous_proxy"] != answer["device_proxy"]
@@ -162,10 +166,13 @@ class DeviceControl:
                 if serial not in ready:
                     continue
                 try:
-                    if not device_is_proxy_off(self._proxy_value(serial)):
+                    previous = self._proxy_value(serial)
+                    if not device_is_proxy_off(previous):
                         continue
                     target = self._assign(serial, port)
-                    self._enable(serial, port, target, address, self._reverse_target(serial, port))
+                    previous_target = self._reverse_target(serial, port)
+                    with self._undone_on_failure(serial, port, address, previous, previous_target):
+                        self._enable(serial, port, target, address)
                     restored.append(serial)
                     log.info("device proxy restored: pc port %s", target)
                 except DeviceError as error:
@@ -255,19 +262,48 @@ class DeviceControl:
     def _reverse_active(self, serial, port, target):
         return target is not None and self._reverse_target(serial, port) == target
 
-    def _enable(self, serial, port, target, address, previous_target):
+    def _set_proxy(self, serial, value):
+        self._adb(serial, "shell", "settings", "put", "global", "http_proxy", value)
+
+    def _enable(self, serial, port, target, address):
         self._adb(serial, "reverse", "tcp:{0}".format(port), "tcp:{0}".format(target))
+        self._set_proxy(serial, address)
+
+    @contextmanager
+    def _undone_on_failure(self, serial, port, address, previous, previous_target):
         try:
-            self._adb(serial, "shell", "settings", "put", "global", "http_proxy", address)
+            yield
+        except DeviceError as error:
+            if self._put_proxy_back(serial, address, previous):
+                self._put_reverse_back(serial, port, previous_target)
+                outcome = "The device proxy is as it was before the call"
+            else:
+                outcome = ("The device may still point to AgentProxy, so its adb reverse is not removed: once adb "
+                           "answers, repeat device_proxy enable or run device_proxy disable")
+                if not device_is_proxy_off(previous) and previous.strip() != address:
+                    outcome += ". The proxy before the call was {0}".format(previous.strip())
+            raise DeviceError("{0}. {1}".format(error, outcome), error.kind)
+
+    def _put_proxy_back(self, serial, address, previous):
+        try:
+            value = self._proxy_value(serial).strip()
+            if value == address and previous.strip() != address:
+                self._set_proxy(serial, ":0" if device_is_proxy_off(previous) else previous.strip())
+                value = self._proxy_value(serial).strip()
         except DeviceError:
-            if previous_target is None:
-                self._adb(serial, "reverse", "--remove", "tcp:{0}".format(port), check=False)
-            elif previous_target != target:
-                self._adb(serial, "reverse", "tcp:{0}".format(port), "tcp:{0}".format(previous_target), check=False)
-            raise
+            return False
+        return value != address
+
+    def _put_reverse_back(self, serial, port, previous_target):
+        local = "tcp:{0}".format(port)
+        arguments = ("--remove", local) if previous_target is None else (local, "tcp:{0}".format(previous_target))
+        try:
+            self._adb(serial, "reverse", *arguments, check=False)
+        except DeviceError as error:
+            log.info("adb reverse not put back: %s", error.kind)
 
     def _disable(self, serial, port):
-        self._adb(serial, "shell", "settings", "put", "global", "http_proxy", ":0")
+        self._set_proxy(serial, ":0")
         code, text = self._adb(serial, "reverse", "--remove", "tcp:{0}".format(port), check=False)
         if code != 0 and not any(marker in text.lower() for marker in NO_REVERSE_MARKERS):
             raise DeviceError("the device proxy is off, but adb reverse --remove failed: {0}. Run adb reverse --list "

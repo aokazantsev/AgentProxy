@@ -12,12 +12,18 @@ namespace AgentProxy
 
         public static bool IsUninstalling()
         {
+            return IsUninstalling(Process.GetCurrentProcess().Id);
+        }
+
+        internal static bool IsUninstalling(int self)
+        {
             string workerPrefix = AppIdentity.Name + "Uninstall-";
             string installed = UninstallRegistration.InstalledLocation();
             foreach (Process process in Process.GetProcesses())
             {
                 using (process)
                 {
+                    if (process.Id == self) continue;
                     if (process.ProcessName.StartsWith(workerPrefix, StringComparison.OrdinalIgnoreCase)) return true;
                     if (installed == null || !string.Equals(process.ProcessName, "Uninstall", StringComparison.OrdinalIgnoreCase)) continue;
                     string path = PathOf(process);

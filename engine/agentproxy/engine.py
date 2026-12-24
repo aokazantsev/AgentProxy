@@ -42,6 +42,7 @@ RUNTIME_FILE = "engine-runtime.json"
 LOCAL_HOST = "127.0.0.1"
 PROBE_INTERVAL_SECONDS = 5
 STARTUP_PROBE_SECONDS = 0.25
+CLOSE_PORTS_SECONDS = 5
 
 
 def port_problem(host, port):
@@ -142,6 +143,14 @@ def port_free(port):
     return port_problem(LOCAL_HOST, port) is None
 
 
+async def close_proxy_ports(master):
+    try:
+        master.options.update(server=False)
+        await asyncio.wait_for(master.addons.get("proxyserver").servers.update([]), CLOSE_PORTS_SECONDS)
+    except Exception:
+        log.exception("proxy ports not closed; they are freed when the engine exits")
+
+
 async def serve(current, data_dir, parent_pid):
     cert_dir = paths.ensure(os.path.join(data_dir, "certs"))
     store = FlowStore(os.path.join(data_dir, "flows.db"), current.max_flows)
@@ -199,6 +208,7 @@ async def serve(current, data_dir, parent_pid):
         if yielder is not None:
             yielder.cancel()
         server.stop()
+        await close_proxy_ports(master)
         streams.stop()
         store.close()
         if os.path.exists(runtime_path):

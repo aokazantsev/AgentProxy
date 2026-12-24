@@ -110,6 +110,13 @@ def _check_text(name, value):
         raise ToolError("{0} must be valid Unicode text".format(name))
 
 
+def _only_fields(arguments, tool, allowed):
+    unknown = sorted(set(arguments) - set(allowed))
+    if unknown:
+        raise ToolError("{0} does not take {1}, nothing was deleted: it takes only {2}".format(
+            tool, clean(", ".join(unknown), TOOL_ERROR_CHARS), ", ".join(allowed)), "unknown field")
+
+
 def _device(arguments, name="device"):
     if name == "device" and arguments.get(name) == "":
         raise ToolError("device is empty: pass the adb serial of one device, or leave device out for every device "
@@ -496,6 +503,7 @@ class ProxyService:
                 "events": [self._event_view(event, flow["started"], max_chars) for event in events]}
 
     def clear_flows(self, arguments):
+        _only_fields(arguments, "clear_flows", ("device",))
         return {"removed": self.store.clear(_device(arguments))}
 
     def history_matches(self, rule, editable_only=True):
@@ -646,6 +654,7 @@ class ProxyService:
         return self._rule_answer(rule, updated=True)
 
     def delete_rule(self, arguments):
+        _only_fields(arguments, "delete_rule", ("id", "all", "device"))
         rule_id = _str(arguments, "id")
         delete_all = _bool(arguments, "all")
         device = _device(arguments)
@@ -1067,7 +1076,8 @@ TOOLS = [
                        "take it off: enable sets the device's global proxy to 127.0.0.1 and the AgentProxy port, and "
                        "adb reverse from that port to the device's own port on this PC (pc_port, kept per serial), "
                        "so its flows carry device; disable clears the proxy and removes the reverse, status only "
-                       "reads. The answer holds the "
+                       "reads. An enable that fails puts the previous proxy and reverse back, and the error says "
+                       "whether that worked. The answer holds the "
                        "proxy the device had before (previous_proxy), the state after the call and a hint. One "
                        "connected device is picked by itself, with several pass serial. A device left with the "
                        "proxy set has no internet once AgentProxy stops: disable it when the task is done. If previous_proxy was "

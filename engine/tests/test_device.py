@@ -156,6 +156,119 @@ def test_failed_proxy_write_keeps_reverse_that_was_there_before():
     assert adb.reverse["emu-1"] == [8890] and adb.targets[("emu-1", 8890)] == 8890
 
 
+class StuckAdb(FakeAdb):
+    def __init__(self, *stuck, applies=True):
+        FakeAdb.__init__(self)
+        self.stuck = list(stuck)
+        self.applies = applies
+
+    def __call__(self, command):
+        joined = " ".join(command[3:])
+        for step in self.stuck:
+            prefix, times = step
+            if joined.startswith(prefix) and times:
+                step[1] -= 1
+                if self.applies:
+                    FakeAdb.__call__(self, command)
+                raise DeviceError("adb did not answer within 15 s", "adb timed out")
+        return FakeAdb.__call__(self, command)
+
+
+ALWAYS = 1000
+
+
+@pytest.mark.parametrize("before, after", [("10.0.0.5:3128", "10.0.0.5:3128"), (":0", ":0"), ("null", ":0")])
+def test_proxy_written_by_a_timed_out_call_is_put_back(before, after):
+    adb = StuckAdb(["shell settings put", 1])
+    adb.proxy["emu-1"] = before
+    with pytest.raises(DeviceError, match="did not answer.*as it was before the call") as refused:
+        control(adb).apply("enable", None)
+    assert refused.value.kind == "adb timed out"
+    assert adb.proxy["emu-1"] == after and adb.reverse["emu-1"] == []
+
+
+def test_reverse_stays_while_the_device_may_point_to_the_engine():
+    adb = StuckAdb(["shell settings put", 1])
+    adb.fail = {}
+    answer = adb.answer
+
+    def refuse_put_back(command):
+        if command[3:7] == ["shell", "settings", "put", "global"] and command[-1] == ":0":
+            return 1, "Permission denied"
+        return answer(command)
+    adb.answer = refuse_put_back
+    with pytest.raises(DeviceError, match="may still point to AgentProxy, so its adb reverse is not removed"):
+        control(adb).apply("enable", None)
+    assert adb.proxy["emu-1"] == "127.0.0.1:8890" and adb.reverse["emu-1"] == [8890]
+
+
+@pytest.mark.parametrize("before, named", [("10.0.0.5:3128", True), (":0", False), ("null", False)])
+def test_reverse_stays_when_the_device_stops_answering(before, named):
+    adb = StuckAdb(["shell settings put", 1])
+    adb.proxy["emu-1"] = before
+    read = adb.answer
+
+    def silent_after_put(command):
+        if "get" in command and adb.proxy["emu-1"] == "127.0.0.1:8890":
+            raise DeviceError("adb did not answer within 15 s", "adb timed out")
+        return read(command)
+    adb.answer = silent_after_put
+    with pytest.raises(DeviceError, match="adb reverse is not removed") as refused:
+        control(adb).apply("enable", None)
+    assert str(refused.value).endswith("The proxy before the call was " + before) == named
+    assert ("before the call" in str(refused.value)) == named
+    assert adb.proxy["emu-1"] == "127.0.0.1:8890" and adb.reverse["emu-1"] == [8890]
+
+
+def test_device_already_routed_keeps_the_reverse_after_a_timeout():
+    adb = StuckAdb(["shell settings put", ALWAYS])
+    adb.proxy["emu-1"] = "127.0.0.1:8890"
+    with pytest.raises(DeviceError, match="adb reverse is not removed") as refused:
+        control(adb).apply("enable", None)
+    assert "before the call" not in str(refused.value)
+    assert adb.proxy["emu-1"] == "127.0.0.1:8890" and adb.reverse["emu-1"] == [8890]
+
+
+def test_reverse_set_by_a_timed_out_call_is_removed():
+    adb = StuckAdb(["reverse tcp:", 1])
+    with pytest.raises(DeviceError, match="did not answer"):
+        control(adb).apply("enable", None)
+    assert adb.reverse["emu-1"] == [] and not [call for call in adb.calls if "put" in call]
+
+
+def test_enable_is_undone_when_the_state_cannot_be_read_after_it():
+    adb = StuckAdb()
+    adb.proxy["emu-1"] = "10.0.0.5:3128"
+    listed = []
+    answer = adb.answer
+
+    def stuck_second_list(command):
+        if command[3:] == ["reverse", "--list"]:
+            listed.append(command)
+            if len(listed) == 2:
+                raise DeviceError("adb did not answer within 15 s", "adb timed out")
+        return answer(command)
+    adb.answer = stuck_second_list
+    with pytest.raises(DeviceError, match="as it was before the call"):
+        control(adb).apply("enable", None)
+    assert adb.proxy["emu-1"] == "10.0.0.5:3128" and adb.reverse["emu-1"] == []
+
+
+def test_stuck_cleanup_reports_the_first_failure():
+    adb = StuckAdb(["reverse --remove", ALWAYS], applies=False)
+    adb.fail["shell settings put"] = "Permission denied"
+    with pytest.raises(DeviceError, match="Permission denied") as refused:
+        control(adb).apply("enable", None)
+    assert refused.value.kind == "adb shell settings put global failed, exit code 1"
+
+
+def test_restore_after_the_pause_does_not_leave_a_device_without_reverse():
+    adb = StuckAdb(["shell settings put", 1])
+    adb.proxy["emu-1"] = ":0"
+    assert control(adb).restore(["emu-1"]) == []
+    assert adb.proxy["emu-1"] == ":0" and adb.reverse["emu-1"] == []
+
+
 def test_enable_is_refused_while_the_proxy_does_not_listen():
     adb = FakeAdb()
     with pytest.raises(DeviceError, match="not listening on port 8890.*proxy_status"):

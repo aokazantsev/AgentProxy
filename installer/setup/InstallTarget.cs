@@ -56,8 +56,19 @@ namespace AgentProxy
                 return "Папка пересекается с папкой данных " + AppIdentity.DataDirectory + ". Выбери другую папку.";
             }
             if (!Directory.Exists(fullPath)) return null;
-            if (InstallFolder.IsOurs(fullPath, installed) || InstallFolder.HoldsOnlyLeftovers(fullPath)) return null;
-            if (Directory.GetFileSystemEntries(fullPath).Length == 0) return null;
+            try
+            {
+                if (InstallFolder.IsOurs(fullPath, installed) || InstallFolder.HoldsOnlyLeftovers(fullPath)) return null;
+                if (Directory.GetFileSystemEntries(fullPath).Length == 0) return null;
+            }
+            catch (IOException error)
+            {
+                return "Нет доступа к папке: " + error.Message;
+            }
+            catch (UnauthorizedAccessException error)
+            {
+                return "Нет доступа к папке: " + error.Message;
+            }
             return "Папка не пустая и в ней нет " + AppIdentity.Name + ". Удаление стирает папку установки целиком, поэтому выбери пустую или новую папку.";
         }
     }
