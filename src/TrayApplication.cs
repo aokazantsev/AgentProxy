@@ -28,6 +28,7 @@ namespace AgentProxy
         private readonly ToolStripMenuItem claudeItem = new ToolStripMenuItem();
         private readonly ToolStripMenuItem dshItem = new ToolStripMenuItem();
         private readonly ToolStripMenuItem opencodeItem = new ToolStripMenuItem();
+        private readonly ToolStripMenuItem firewallItem = new ToolStripMenuItem("Разрешить Wi-Fi в брандмауэре…");
         private readonly ToolStripMenuItem restartItem = new ToolStripMenuItem("Перезапустить движок");
         private readonly ToolStripMenuItem autostartItem = new ToolStripMenuItem("Запускать при входе в Windows");
         private readonly EngineSupervisor engine;
@@ -41,6 +42,7 @@ namespace AgentProxy
         private bool statisticsNoticePending;
         private bool dshShown;
         private bool opencodeShown;
+        private bool firewallBusy;
 
         public TrayApplication()
         {
@@ -88,6 +90,7 @@ namespace AgentProxy
             claudeItem.Click += (sender, e) => ToggleClaude();
             dshItem.Click += (sender, e) => ToggleDsh();
             opencodeItem.Click += (sender, e) => ToggleOpencode();
+            firewallItem.Click += (sender, e) => AllowWifi();
             restartItem.Click += (sender, e) =>
             {
                 Usage.Hit("menu.engine_restart");
@@ -104,6 +107,7 @@ namespace AgentProxy
             menu.Items.Add(claudeItem);
             menu.Items.Add(dshItem);
             menu.Items.Add(opencodeItem);
+            menu.Items.Add(firewallItem);
             menu.Items.Add(restartItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Настройки…", null, (sender, e) =>
@@ -190,6 +194,8 @@ namespace AgentProxy
             opencodeItem.Enabled = !opencode.IsBusy;
             monitorItem.Enabled = state == EngineState.Running || state == EngineState.ProxyNotListening
                 || state == EngineState.PausedForCharles;
+            firewallItem.Visible = engine.LastStatus != null && engine.LastStatus.WifiNeedsPermission;
+            firewallItem.Enabled = !firewallBusy;
             tray.Icon = TrayIcons.For(state);
             string tooltip = AppIdentity.Name + ": " + line;
             tray.Text = tooltip.Length > TooltipLimit ? tooltip.Substring(0, TooltipLimit) : tooltip;
@@ -348,6 +354,27 @@ namespace AgentProxy
             {
                 AppLog.Append("monitor open failed: " + error.Message);
             }
+        }
+
+        private void AllowWifi()
+        {
+            Usage.Hit("menu.firewall_allow");
+            firewallBusy = true;
+            UpdateView();
+            ThreadPool.QueueUserWorkItem(ignored =>
+            {
+                EngineCliResult result = EngineCli.Run(installDirectory, "firewall allow");
+                AppLog.Append("firewall allow: " + result.Describe());
+                ui.Post(state => ShowWifiAllowed(result.Succeeded), null);
+            });
+        }
+
+        private void ShowWifiAllowed(bool allowed)
+        {
+            firewallBusy = false;
+            UpdateView();
+            if (allowed) ShowBalloon("Телефоны из локальной сети могут подключаться к AgentProxy по Wi-Fi.", ToolTipIcon.Info, null);
+            else ShowBalloon("Правило брандмауэра не добавлено: по Wi-Fi телефон не подключится, по USB — как раньше.", ToolTipIcon.Warning, null);
         }
 
         private void ToggleClaude()

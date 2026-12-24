@@ -106,7 +106,7 @@
   вовсе. API и MCP на паузе работают: `service.paused_for` = `"charles"` в `proxy.paused` статуса, вердикт
   `paused_for_charles`, `device_proxy enable` отказывает. Пауза снимает прокси с готовых устройств, у которых он равен
   адресу AgentProxy (`DeviceControl.release`), снятые помнятся в памяти движка; после Charles `restore` возвращает прокси
-  только тем, кто подключён и у кого прокси так и выключен. Нет adb или устройства — шаг пропускается, пауза идёт.
+  только тем, кто подключён и у кого прокси так и выключен, прежним путём; для Wi-Fi окно прав не открывает. Нет adb или устройства — шаг пропускается, пауза идёт.
   Перезапуск движка во время паузы список снятых теряет. Трей читает `proxy.paused` в `EngineState.PausedForCharles`
   (серый значок, уведомления «выключен» и «снова включён»; смена настроек и «Перезапустить движок» сбрасывают отслеживание).
 - События (1.0): `eventrules.py`, действие `events`. В `RuleSet.plan` его нет: `plan_events` отбирает правила при открытии
@@ -233,20 +233,20 @@
   `%LOCALAPPDATA%\Android\Sdk\platform-tools`; не найден — отказ называет `adb_path` и перезапуск движка. Одно устройство
   в состоянии `device` берётся само, несколько — отказ с перечнем и просьбой `serial`; `unauthorized`/`offline`
   названы в отказе. `enable` отказывает, пока прокси не слушает порт (`proxy_running`): иначе устройство без связи; `ready`
-  тоже требует слушающий прокси. Порядок `enable`: `adb reverse`, затем `settings put global http_proxy`, сбой
+  тоже требует слушающий прокси. Порядок `enable` по USB: `adb reverse`, затем `settings put global http_proxy`, сбой
   любого шага или чтения состояния после них возвращает прежний прокси, затем прежний reverse; пока телефон может
   указывать на AgentProxy (adb молчит), reverse не снимается, а отказ называет прежний чужой прокси. Так же — `restore`
   после Charles. Путь в `adb_path` — через `/` (одиночный `\` ломает
   JSON), движок читает настройки при запуске. `disable` всегда пишет `:0` (прежнее значение — в `previous_proxy`, чужой прокси тоже снимается) и убирает
   reverse; «listener not found» — не ошибка. После любой операции состояние читается заново. Вызовы adb — по одному
   (блокировка), по 15 с, без окна, в `asyncio.to_thread`; `serial` — только `[A-Za-z0-9._:-]`, без ведущего дефиса.
-  Журнал: `device proxy <действие>: proxy agentproxy|other|off, reverse on|off, pc port N`; отказ — `device_proxy refused: <вид>` (`DeviceError.kind`, `ToolError.log_text`): серийных номеров, вывода adb и пути `adb_path` в журнале нет — он уходит в отчёт о сбое, а «Что уходит в отчёте» их не называет. В ответе инструмента вывод adb — до 300 символов (`ERROR_CHARS`). В тестах `DeviceControl.runner` подменяется
+  Журнал: `device proxy <действие>: proxy agentproxy|other|off, via wifi|usb|none, reverse on|off, pc port N`; отказ — `device_proxy refused: <вид>` (`DeviceError.kind`, `ToolError.log_text`): серийных номеров, вывода adb и пути `adb_path` в журнале нет — он уходит в отчёт о сбое, а «Что уходит в отчёте» их не называет. В ответе инструмента вывод adb — до 300 символов (`ERROR_CHARS`). В тестах `DeviceControl.runner` подменяется
   фейком.
 - Устройства (1.7): у каждого устройства свой порт ПК. `deviceports.py`: `DevicePorts` хранит соответствие
   `serial` → порт в `device-ports.json` (порты с порта прокси + 1, пропуская порт API, —
   по умолчанию с 8892; новый — после наибольшего выданного; 32 устройства с вытеснением давнего; занятый другой
   программой порт при старте заменяется новым),
-  `DeviceListeners` открывает порт в mitmproxy на лету, без перезапуска движка. Телефон всегда смотрит на
+  `DeviceListeners` открывает порт в mitmproxy на лету, без перезапуска движка. По USB телефон смотрит на
   `127.0.0.1:<proxy_port>`, `enable` ведёт `adb reverse tcp:<proxy_port>` на порт устройства. Запрос получает поле
   `device` по локальному порту соединения; трафик ПК и общий порт — `device: null`. Фильтр `device` — в `list_flows`,
   `wait_for_flow`, `wait_for_event` без `flow`, мониторе; `list_events` и `wait_for_event` с `flow` и `device`
@@ -254,6 +254,19 @@
   `device` там занят). У правила — область `device`, без неё правило действует на все устройства и ПК; `clear_flows`
   и `delete_rule all=true` принимают `device`. Пауза под Charles снимает и возвращает прокси каждому устройству на его
   порт; журнал пишет порт ПК, не серийник.
+- Режим Wi-Fi (2.4): `wifi.py`, `wifilink.py`, `firewall.py`; `device_proxy enable` без `via` — Wi-Fi, `via: usb` —
+  `adb reverse`, эмулятор — всегда USB. Прокси телефона — `<адрес ПК>:<порт устройства>`, порт тот же, что по USB.
+  Адрес ПК — по маршруту к телефону (`address_towards`), подсеть — из `ip addr` телефона. Порядок `enable`: сеть,
+  профиль «Частная», правило брандмауэра, открытие порта, проба с телефона (`nc`; факт — хук `client_connected`; нет
+  `nc` — `reachable: null`), прокси, снятие старого `adb reverse`; сбой возвращает прежнее. Сам на USB не переходит:
+  отказ с причиной (решение пользователя 24.12.2026). `WifiGuard` до чтения байтов закрывает всех, кроме адреса
+  телефона этого порта; порт открыт, только пока есть запись в `wifi-devices.json`. Без правила брандмауэра порт не
+  открывается: иначе Windows покажет своё окно, а «Отмена» в нём создаёт запрещающее правило. Состояние правил
+  читается из реестра без прав, добавляет `netsh` через UAC — вне `DeviceControl.lock`; отказ помнит
+  `wifi-firewall-declined.txt`, снова спрашивает только пункт трея; запрещающее и чужие правила не меняются. Сверка раз в 30 с
+  (`check_routes`): телефонов на Wi-Fi нет — adb не зовётся; занятый `lock` — пропуск; прокси чинится, только если на
+  телефоне ровно записанное значение, иначе порт закрывается; журнал — при смене состояния. IP в журнал не пишутся,
+  кроме ошибки открытия порта от mitmproxy.
 - Сеть устройства (2.3): `network.py`, инструмент `device_network`, аддон `DeviceNetwork` перед `Rewriter`. Состояние — в
   памяти, по `serial`; сбрасывают `device_proxy enable`/`disable`, пауза Charles, перезапуск. `offline` и `no_internet` —
   `abort` соединений и `flow.kill`; `silent` — `Hold` в `speed.py` держит чтение и запись, предел `StreamReader` поднят до
@@ -314,7 +327,7 @@
 - **Общие файлы** правятся в MeetingBell и переносятся оттуда; тесты общего кода — здесь, `tests\csharp`.
 - **Статистика использования:** события — `Usage.Hit`/`Usage.Add` (общие имена `app.start`, `menu.*`, `settings.save`,
   `update.*`; свои — `menu.monitor`, `menu.claude_connect`, `menu.claude_disconnect`, `menu.dsh_connect`, `menu.dsh_disconnect`,
-  `menu.opencode_connect`, `menu.opencode_disconnect`, `menu.engine_restart`,
+  `menu.opencode_connect`, `menu.opencode_disconnect`, `menu.engine_restart`, `menu.firewall_allow`,
   `tray.double_click`, `mcp.<инструмент>`), состояние — `Usage.SetState` (`TrayApplication.UpdateUsageState`).
   Вызовы инструментов считает движок только для MCP (`ProxyService.count_tool_call` из `mcp.py`, имена — только из
   `TOOL_NAMES`), отдаёт в `tool_calls` статуса; трей прибавляет разницу снимков (`ToolCallUsage`, сброс при запуске
@@ -343,7 +356,8 @@
 - **Своё у проекта:** `src\AppIdentity.cs`, `installer\setup\SetupProfile.cs`, `installer\uninstall\UninstallProfile.cs`,
   `installer\payload.txt`, всё про движок.
 - Меню трея: состояние; Claude Code; DeepSeek Harness, OpenCode (когда видны); «Открыть монитор», «Подключить/Отключить Claude
-  Code», «Подключить/Отключить DeepSeek Harness», «Подключить/Отключить OpenCode», «Перезапустить движок»;
+  Code», «Подключить/Отключить DeepSeek Harness», «Подключить/Отключить OpenCode», «Перезапустить движок», «Разрешить Wi-Fi в
+  брандмауэре…» (виден, пока правила нет);
   «Настройки…», «Журнал», «Проверить обновление…», «Запускать при входе в Windows», «О приложении…»; «Выход».
 - Публикация — по `rules\pets.md`; установщик в Release — `AgentProxySetup.exe`. Ставить, удалять и переустанавливать
   AgentProxy — только с согласия пользователя (раздел «Версии» выше).

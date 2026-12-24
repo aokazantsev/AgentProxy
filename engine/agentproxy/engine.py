@@ -19,8 +19,9 @@ from .charles import PAUSED_FOR, CharlesYield, charles_running
 from .claude import integration
 from .cutter import install as install_body_cutting
 from .deviceports import DeviceListeners, DevicePorts
-from .flowlog import FlowLog
-from .guard import OwnPortsGuard
+from .flowlog import FlowLog, Throttle
+from .firewall import Firewall
+from .guard import OwnPortsGuard, WifiGuard
 from .eventrules import EventStreams
 from .injector import StreamLookup, WebSocketInjector
 from .monitorpins import MonitorPins
@@ -32,6 +33,8 @@ from .rules import MAX_FILE_BYTES, RuleSet
 from .service import ProxyService
 from .store import FlowStore
 from .streamhost import StreamHost
+from .wifi import PcNetwork, WifiRoutes
+from .wifilink import WifiLink
 
 log = logging.getLogger("agentproxy.engine")
 
@@ -44,6 +47,8 @@ LOCAL_HOST = "127.0.0.1"
 PROBE_INTERVAL_SECONDS = 5
 STARTUP_PROBE_SECONDS = 0.25
 CLOSE_PORTS_SECONDS = 5
+WIFI_CHECK_SECONDS = 30
+WIFI_FIRST_CHECK_SECONDS = 1
 
 
 def port_problem(host, port):
@@ -109,6 +114,17 @@ async def probe_proxy(service):
         await asyncio.sleep(PROBE_INTERVAL_SECONDS if seen_listening else STARTUP_PROBE_SECONDS)
 
 
+async def watch_wifi(service):
+    while True:
+        ready = service.proxy_running and not service.paused_for
+        if ready:
+            try:
+                await asyncio.to_thread(service.device.check_routes)
+            except Exception:
+                log.exception("wifi check failed; next check in %s s", WIFI_CHECK_SECONDS)
+        await asyncio.sleep(WIFI_CHECK_SECONDS if ready else WIFI_FIRST_CHECK_SECONDS)
+
+
 def charles_at_start():
     try:
         return charles_running()
@@ -121,8 +137,8 @@ def settings_for_log(current):
     return replace(current, adb_path="(set)" if current.adb_path else "")
 
 
-def proxy_modes(device_ports=()):
-    return ["regular"] + ["regular@{0}".format(port) for port in device_ports]
+def proxy_modes(device_ports=(), wifi_addresses=()):
+    return ["regular"] + ["regular@{0}".format(place) for place in [*device_ports, *wifi_addresses]]
 
 
 def proxy_options(current, cert_dir, listening=True, device_ports=()):
@@ -165,6 +181,8 @@ async def serve(current, data_dir, parent_pid):
         service.paused_for = PAUSED_FOR
     master = create_master(current, cert_dir, listening=not service.paused_for, device_ports=ports.ports())
     master.addons.add(OwnPortsGuard(current.proxy_port, current.api_port, ports.ports))
+    routes = WifiRoutes(data_dir)
+    master.addons.add(WifiGuard(routes, Throttle()))
     streams = StreamHost()
     await streams.start()
     speeds = SpeedLimits()
@@ -183,8 +201,10 @@ async def serve(current, data_dir, parent_pid):
     service.network = network
     loop = asyncio.get_running_loop()
     service.device.ports = DeviceListeners(
-        ports, lambda device_ports: master.options.update(mode=proxy_modes(device_ports)),
+        ports, lambda device_ports: master.options.update(mode=proxy_modes(device_ports, routes.addresses())),
         lambda port: proxy_listening(LOCAL_HOST, port), lambda: bool(service.paused_for), loop)
+    service.wifi = service.device.wifi = WifiLink(routes, Firewall(data_dir), PcNetwork(), service.device.ports.publish,
+                                                  proxy_listening)
 
     def shutdown():
         loop.call_soon_threadsafe(master.shutdown)
@@ -197,6 +217,7 @@ async def serve(current, data_dir, parent_pid):
     if parent_pid:
         watch_parent(parent_pid, shutdown)
     prober = asyncio.ensure_future(probe_proxy(service))
+    wifi_watcher = asyncio.ensure_future(watch_wifi(service))
     yielder = None
     if current.yield_to_charles:
         watcher = CharlesYield(service, lambda on: master.options.update(server=on),
@@ -209,6 +230,7 @@ async def serve(current, data_dir, parent_pid):
         await master.run()
     finally:
         prober.cancel()
+        wifi_watcher.cancel()
         if yielder is not None:
             yielder.cancel()
         server.stop()

@@ -9,7 +9,7 @@ from dataclasses import replace
 
 from . import VERSION, connection, logreader
 from .bodies import render
-from .device import DeviceControl, DeviceError
+from .device import VIA_WIFI, VIAS, DeviceControl, DeviceError
 from .deviceports import valid_serial
 from .flowlog import clean, describe_rule
 from .injector import InjectError
@@ -27,6 +27,8 @@ DEFAULT_LOG_LINES = 100
 MAX_LOG_LINES = 500
 TOOL_ERROR_CHARS = 300
 MAX_NETWORK_SECONDS = 24 * 60 * 60
+DEVICE_FIELDS = ("serial", "via", "device_proxy", "expected_proxy", "phone_address", "pc_address", "wifi_connected",
+                 "reverse_active", "ready", "hint")
 VALIDATION_HINT = ("requests pass again; Wi-Fi that lost VALIDATED gets it back when Android checks the internet again: the "
                    "pause between its checks doubles up to 10 minutes, reconnecting Wi-Fi (svc wifi disable, enable) "
                    "makes it check at once")
@@ -411,6 +413,7 @@ class ProxyService:
         self.events = None
         self.network = None
         self.tool_calls = {}
+        self.wifi = None
         self.device = DeviceControl(lambda: self.settings, lambda: self.proxy_running)
 
     def ca_paths(self):
@@ -435,6 +438,7 @@ class ProxyService:
             "uptime_seconds": int(time.time() - self.started_at),
             "rules": self.rules.counts(),
             "device_network": self._network_view(),
+            "device_wifi": self._wifi_view(),
             "tool_calls": dict(self.tool_calls),
             "data_dir": self.data_dir,
             "ca_certificate": {
@@ -719,10 +723,11 @@ class ProxyService:
         if action == "enable" and self.paused_for:
             raise ToolError(connection.PAUSED_FOR_CHARLES, "proxy paused for charles")
         serial = _str(arguments, "serial")
+        via = _str(arguments, "via")
         if action == "disable" and serial is not None:
             self._reset_network(serial, action)
         try:
-            answer = await asyncio.to_thread(self.device.apply, action, serial)
+            answer = await asyncio.to_thread(self.device.apply, action, serial, via)
         except DeviceError as error:
             raise ToolError(str(error), error.kind)
         if action != "status":
@@ -732,6 +737,14 @@ class ProxyService:
         if action == "status" and self.paused_for and "hint" in answer:
             answer["hint"] = connection.PAUSED_FOR_CHARLES
         return answer
+
+    def _wifi_view(self):
+        if self.wifi is None:
+            return {"firewall": None, "devices": {}}
+        devices = self.wifi.routes.view()
+        for view in devices.values():
+            view["listening"] = view["listening"] and self.proxy_running
+        return {"firewall": self.wifi.firewall.view(), "devices": devices}
 
     def _network_view(self, serial=None):
         return self.network.view(serial) if self.network is not None else {}
@@ -806,8 +819,7 @@ class ProxyService:
         if _bool(arguments, "device", True):
             try:
                 state = await asyncio.to_thread(self.device.apply, "status", serial)
-                device = {name: state[name] for name in ("serial", "device_proxy", "expected_proxy", "reverse_active",
-                                                         "ready", "hint")}
+                device = {name: state[name] for name in DEVICE_FIELDS if name in state}
                 device["checked"] = True
             except DeviceError as error:
                 device = {"checked": False, "problem": str(error), "problem_kind": error.kind}
@@ -816,6 +828,8 @@ class ProxyService:
         traffic, failures = connection.summarize(rows, now, minutes)
         listening = self.proxy_running
         network = self._network_view(serial or device.get("serial"))
+        if device.get("via") == VIA_WIFI and device["ready"] and not network and not traffic["count"] and not failures:
+            await self._check_way(device)
         result = {"verdict": connection.verdict(listening, traffic, failures, device, self.paused_for, network),
                   "now": connection.local_time(now),
                   "proxy": {"port": self.settings.proxy_port, "listening": listening, "paused": self.paused_for},
@@ -825,6 +839,16 @@ class ProxyService:
         device.pop("hint", None)
         device.pop("problem_kind", None)
         return result
+
+    async def _check_way(self, device):
+        try:
+            reason = await asyncio.to_thread(self.device.unreachable_reason, device["serial"])
+        except DeviceError as error:
+            log.info("wifi way not checked: %s", error.kind)
+            return
+        if reason is not None:
+            device["ready"] = False
+            device["hint"] = reason
 
     async def send_event(self, arguments):
         summary = self._flow_ref(arguments.get("flow"))
@@ -1008,7 +1032,8 @@ TOOLS = [
                        "while Charles runs and turns back on by itself), yield_to_charles (the tray setting is on), number of recorded flows, "
                        "proxy rule counts (total, enabled, active, problem), CA certificate download URLs, monitor page URL, "
                        "device_ports (serial → port on this PC for each device enabled so far), device_network (serial → "
-                       "simulated network state, empty when every device is online).",
+                       "simulated network state, empty when every device is online), device_wifi (devices whose traffic comes "
+                       "over Wi-Fi: addresses, last connection, problem; firewall: allowed, missing, declined or blocked).",
         "inputSchema": {"type": "object", "properties": {}},
         "handler": "status",
     },
@@ -1164,27 +1189,37 @@ TOOLS = [
     },
     {
         "name": "device_proxy",
-        "description": "Route an Android device (USB, Wi-Fi debugging or emulator, through adb) via AgentProxy or "
-                       "take it off: enable sets the device's global proxy to 127.0.0.1 and the AgentProxy port, and "
-                       "adb reverse from that port to the device's own port on this PC (pc_port, kept per serial), "
-                       "so its flows carry device; disable clears the proxy and removes the reverse, status only "
-                       "reads. An enable that fails puts the previous proxy and reverse back, and the error says "
-                       "whether that worked. The answer holds the "
+        "description": "Route an Android device via AgentProxy or take it off; adb only sets the device up. By default "
+                       "(via wifi) the app traffic goes over Wi-Fi: enable sets the device's global proxy to the address of "
+                       "this PC in the device's network and the device's own port (pc_port, kept per serial, so its flows "
+                       "carry device), and only the address of that device is let in. Turning Wi-Fi off then cuts "
+                       "the traffic for real. via usb leads the traffic through adb reverse: use it when the check needs traffic "
+                       "recorded with Wi-Fi off, or the device is in another network; an emulator takes it by itself. "
+                       "Nothing switches to USB silently: an enable that cannot use Wi-Fi is refused with the reason, and the "
+                       "device keeps its proxy; repeat with via usb if the check does not depend on Wi-Fi and "
+                       "say so in the report. The first enable over Wi-Fi may open a Windows administrator prompt for "
+                       "the firewall rule and waits for the user; a declined prompt is not shown again. Enable again "
+                       "switches the way; disable clears both, status only "
+                       "reads. An enable that fails puts the previous proxy back, and the error says "
+                       "whether that worked. The answer holds via, reachable (null: the device cannot test the way), the "
                        "proxy the device had before (previous_proxy), the state after the call and a hint. One "
                        "connected device is picked by itself, with several pass serial. A device left with the "
-                       "proxy set has no internet once AgentProxy stops: disable it when the task is done. If previous_proxy was "
+                       "proxy set has no internet once AgentProxy stops or the device leaves the network, and only adb takes "
+                       "it off: disable it when the task is done. If previous_proxy was "
                        "another proxy, tell the user it was replaced. The "
                        "AgentProxy certificate is still installed by the user.",
         "inputSchema": {"type": "object", "required": ["action"], "properties": {
             "action": {"type": "string", "enum": ["enable", "disable", "status"]},
+            "via": {"type": "string", "enum": list(VIAS), "description": "Only with enable: the way of the app traffic, "
+                                                                         "default wifi (usb for an emulator)"},
             "serial": {"type": "string", "description": "adb serial of the device (adb devices); needed only when "
                                                         "several are connected"}}},
         "handler": "device_proxy",
     },
     {
         "name": "device_network",
-        "description": "Simulate a lost network on one Android device routed with device_proxy enable (its traffic goes "
-                       "over adb, so turning Wi-Fi off on the device does not stop it). state: offline closes open "
+        "description": "Simulate a lost network on one Android device routed with device_proxy enable, over Wi-Fi or USB "
+                       "(over Wi-Fi svc wifi disable is a real outage and needs no simulation). state: offline closes open "
                        "connections and every new request; silent keeps connections open but nothing gets through "
                        "in either direction (timeouts, pingInterval); no_internet is offline plus a Wi-Fi reconnect, "
                        "after which Wi-Fi stays connected without VALIDATED (Android checks the internet through "
@@ -1205,7 +1240,7 @@ TOOLS = [
         "description": "Whether traffic reaches the proxy, in one call. verdict: traffic_flows, tls_refused, "
                        "hosts_unreachable, device_not_routed, no_traffic, proxy_not_listening, paused_for_charles or "
                        "network_simulated (device_network is on, see device_network in the answer); "
-                       "proxy: port, whether it listens and paused (charles: off while Charles runs); device: the Android device over adb (proxy, adb reverse, ready) or the "
+                       "proxy: port, whether it listens and paused (charles: off while Charles runs); device: the Android device (via, proxy, addresses, ready) or the "
                        "problem that kept it unchecked; traffic: requests of the last since_minutes and open streams "
                        "(https, http, failed, top hosts), the last record of any kind, since when requests come without "
                        "a pause over 2 minutes; failures by kind with hosts (each with its last time; a host decrypted "

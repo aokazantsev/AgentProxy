@@ -10,6 +10,7 @@ from contextlib import contextmanager
 
 from .deviceports import SERIAL_PATTERN, DevicePortError, valid_serial
 from .flowlog import clean
+from .wifi import Route, phone_networks
 
 log = logging.getLogger("agentproxy.device")
 
@@ -17,6 +18,22 @@ ADB_TIMEOUT_SECONDS = 15
 ERROR_CHARS = 300
 PROXY_OFF = ("", "null", ":0")
 ACTIONS = ("enable", "disable", "status")
+VIA_WIFI = "wifi"
+VIA_USB = "usb"
+VIAS = (VIA_WIFI, VIA_USB)
+EMULATOR_PREFIXES = ("emulator-", "127.0.0.1:", "localhost:")
+EMULATOR_NOTE = "an emulator has no Wi-Fi of the local network, so its traffic goes through adb reverse"
+PROBE_ATTEMPTS = 2
+PROBE_SETTLE_SECONDS = 1
+PROBE_DONE = "probe:done"
+PROBE_COMMAND = ("if which nc >/dev/null 2>&1; then nc -w 3 {0} {1} </dev/null >/dev/null 2>&1; echo " + PROBE_DONE
+                 + "; else echo probe:no-tool; fi")
+ADDRESSES_COMMAND = "ip -4 -o addr show"
+SECTION_MARK = "agentproxy:addresses"
+PORT_REPLACED = ("another program took the port of this device, so it has a new one, and the device still points to the old "
+                 "one: run device_proxy enable")
+LEAVING_NETWORK = ("while the proxy is set the device needs this PC: away from this network its apps have no internet, and "
+                   "only adb takes the proxy off, so run device_proxy disable before the device leaves")
 NO_REVERSE_MARKERS = ("not found", "no such reverse", "nothing to remove")
 WIFI_OFF_SECONDS = 2
 WIFI_WAIT_SECONDS = 25
@@ -27,9 +44,18 @@ ADB_PATH_HOWTO = ("write the path with forward slashes (C:/Android/platform-tool
 
 
 class DeviceError(Exception):
-    def __init__(self, message, kind):
+    def __init__(self, message, kind, undone=False):
         Exception.__init__(self, message)
         self.kind = kind
+        self.undone = undone
+
+
+USB_ADVICE = ("The device proxy was not changed. If the check does not depend on Wi-Fi, repeat with via=usb and say in "
+              "the report that the traffic went over USB")
+
+
+class PermissionNeeded(Exception):
+    pass
 
 
 def adb_candidates(configured, environ):
@@ -105,25 +131,44 @@ def wifi_state(connectivity):
     return "not_connected"
 
 
+def is_emulator(serial):
+    return serial.startswith(EMULATOR_PREFIXES)
+
+
 def device_is_proxy_off(value):
     return value.strip() in PROXY_OFF
 
 
 class DeviceControl:
-    def __init__(self, get_settings, is_listening, runner=run_command, finder=find_adb, ports=None):
+    def __init__(self, get_settings, is_listening, runner=run_command, finder=find_adb, ports=None, wifi=None):
         self.get_settings = get_settings
         self.is_listening = is_listening
         self.runner = runner
         self.finder = finder
         self.ports = ports
+        self.wifi = wifi
+        self.released_via = {}
         self.lock = threading.Lock()
 
-    def apply(self, action, serial):
+    def apply(self, action, serial, via=None):
         if action not in ACTIONS:
             raise DeviceError("action must be one of {0}".format(", ".join(ACTIONS)), "unknown action")
         if serial is not None and not valid_serial(serial):
             raise DeviceError("serial has an unexpected form; take it from device_proxy status or adb devices",
                               "bad serial")
+        if via is not None and (via not in VIAS or action != "enable"):
+            raise DeviceError("via goes with action enable and is one of {0}".format(", ".join(VIAS)), "bad via")
+        try:
+            return self._apply(action, serial, via)
+        except PermissionNeeded:
+            self.wifi.ask_permission()
+        try:
+            return self._apply(action, serial, via)
+        except PermissionNeeded:
+            raise DeviceError("the Windows Firewall rule disappeared right after it was added: repeat device_proxy "
+                              "enable", "firewall rule not added")
+
+    def _apply(self, action, serial, via):
         with self.lock:
             settings = self.get_settings()
             self.adb = self.finder(settings.adb_path)
@@ -131,33 +176,178 @@ class DeviceControl:
             port = settings.proxy_port
             address = "127.0.0.1:{0}".format(port)
             previous = self._proxy_value(serial)
+            note = reachable = None
             if action == "enable":
                 if not self.is_listening():
                     raise DeviceError("the AgentProxy proxy is not listening on port {0}, the device would lose its "
                                       "connection: check proxy_status and read_log, then repeat device_proxy enable "
                                       "once proxy_status reports running".format(port), "proxy not listening")
+                via, note = self._choose(serial, via)
+            route_before = self._route(serial)
+            if action == "enable" and via == VIA_WIFI:
+                phone, pc = self.wifi.locate(self._addresses(serial))
+                self.wifi.require_access(pc)
+            if action == "enable":
                 target = self._assign(serial, port)
             else:
                 target = self._known_port(serial, port)
             previous_target = self._reverse_target(serial, port)
             had_reverse = previous_target is not None and (action == "disable" or previous_target == target)
-            if action == "enable":
+            if action == "enable" and via == VIA_WIFI:
+                reachable, (answer, port_idle) = self._enable_wifi(
+                    serial, port, Route(phone, pc, target), previous, previous_target,
+                    lambda: self._state(serial, port, target, address))
+            elif action == "enable":
                 with self._undone_on_failure(serial, port, address, previous, previous_target):
                     self._enable(serial, port, target, address)
                     answer, port_idle = self._state(serial, port, target, address)
+                self._forget_route(serial)
             else:
                 if action == "disable":
                     self._disable(serial, port)
+                    self._forget_route(serial)
                 answer, port_idle = self._state(serial, port, target, address)
+            if action != "status":
+                self._forget_other_names(serial, previous.strip())
             answer["action"] = action
             answer["previous_proxy"] = None if device_is_proxy_off(previous) else previous.strip()
             answer["changed"] = action != "status" and (answer["previous_proxy"] != answer["device_proxy"]
-                                                        or had_reverse != answer["reverse_active"])
+                                                        or had_reverse != answer["reverse_active"]
+                                                        or route_before != self._route(serial))
+            if action == "enable" and via == VIA_WIFI:
+                answer["reachable"] = reachable
             answer["hint"] = self._hint(action, answer, port_idle)
+            if note:
+                answer["hint"] = "{0}. {1}".format(note, answer["hint"])
             if action != "status":
-                log.info("device proxy %s: proxy %s, reverse %s, pc port %s", action, self._proxy_kind(answer),
-                         "on" if answer["reverse_active"] else "off", target or port)
+                log.info("device proxy %s: proxy %s, via %s, reverse %s, pc port %s", action, self._proxy_kind(answer),
+                         answer["via"] or "none", "on" if answer["reverse_active"] else "off", target or port)
             return answer
+
+    def _choose(self, serial, via):
+        if self.wifi is None:
+            return VIA_USB, None
+        if not is_emulator(serial):
+            return via or VIA_WIFI, None
+        if via == VIA_WIFI:
+            raise DeviceError("{0}: repeat without via or with via=usb".format(EMULATOR_NOTE), "emulator over wifi")
+        return VIA_USB, None if via else EMULATOR_NOTE
+
+    def _route(self, serial):
+        return self.wifi.routes.get(serial) if self.wifi is not None else None
+
+    def _forget_route(self, serial):
+        if self.wifi is not None:
+            self.wifi.forget(serial)
+
+    def _forget_other_names(self, serial, address):
+        if self.wifi is not None:
+            for other, route in self.wifi.routes.all().items():
+                if other != serial and route.address == address:
+                    self.wifi.forget(other)
+
+    def _addresses(self, serial):
+        return self._adb(serial, "shell", ADDRESSES_COMMAND)[1]
+
+    def _enable_wifi(self, serial, port, route, previous, previous_target, read_state=lambda: None):
+        known, was_open = self._route(serial), self.wifi.routes.is_open(serial)
+        if not self.wifi.open(serial, route):
+            self.wifi.restore(serial, known, was_open)
+            raise DeviceError("the proxy did not start listening on port {0} of the Wi-Fi address of this PC: read_log "
+                              "shows why; the device proxy was not changed".format(route.port), "wifi port not listening")
+        try:
+            reachable = self._probe(serial, route)
+            if reachable is False:
+                raise DeviceError("{0}. {1}".format(self._no_way_reason(serial, route), USB_ADVICE),
+                                  "pc not reachable over wifi")
+        except DeviceError:
+            self.wifi.restore(serial, known, was_open)
+            raise
+        try:
+            with self._undone_on_failure(serial, port, route.address, previous, previous_target):
+                self._set_proxy(serial, route.address)
+                if previous_target is not None:
+                    self._remove_reverse(serial, port)
+                state = read_state()
+        except DeviceError as error:
+            if error.undone:
+                self.wifi.restore(serial, known, was_open)
+            raise
+        self.wifi.routes.set_problem(serial)
+        return reachable, state
+
+    def _probe(self, serial, route):
+        started = time.time()
+        for _ in range(PROBE_ATTEMPTS):
+            _, text = self._adb(serial, "shell", PROBE_COMMAND.format(route.pc, route.port), check=False)
+            deadline = time.monotonic() + PROBE_SETTLE_SECONDS
+            while True:
+                if (self.wifi.routes.seen(serial) or 0) >= started:
+                    return True
+                if PROBE_DONE not in text:
+                    return None
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(PROBE_SETTLE_SECONDS / 10)
+        return False
+
+    def _no_way_reason(self, serial, route):
+        code, _ = self._adb(serial, "shell", "ping", "-c", "1", "-W", "2", route.pc, check=False)
+        reason = ("the device pings this PC, but its connection to port {0} does not arrive: another firewall or antivirus "
+                  "on this PC, or a VPN on the device".format(route.port) if code == 0 else
+                  "nothing from the device arrives, not even ping: the access point isolates its clients (a guest "
+                  "network), or a VPN on the device or this PC takes the local traffic")
+        return "the device does not reach this PC over Wi-Fi though both are in the same network; " + reason
+
+    def unreachable_reason(self, serial):
+        with self.lock:
+            route = self._route(serial)
+            if route is None or not self.wifi.routes.is_open(serial):
+                return None
+            self.adb = self.finder(self.get_settings().adb_path)
+            return self._no_way_reason(serial, route) if self._probe(serial, route) is False else None
+
+    def check_routes(self):
+        if self.wifi is None or not self.wifi.routes.all() or not self.lock.acquire(blocking=False):
+            return
+        try:
+            ready = self._devices_to_follow()
+            for serial, route in self.wifi.routes.all().items():
+                if self._known_port(serial, route.port) != route.port:
+                    self.wifi.close(serial)
+                    self.wifi.routes.set_problem(serial, "pc port replaced", PORT_REPLACED)
+                elif serial not in ready or not self._follow_route(serial):
+                    self.wifi.reopen(serial, route)
+        finally:
+            self.lock.release()
+
+    def _devices_to_follow(self):
+        try:
+            self.adb = self.finder(self.get_settings().adb_path)
+            return self._ready_serials()
+        except DeviceError as error:
+            log.debug("wifi devices not read: %s", error.kind)
+            return []
+
+    def _follow_route(self, serial):
+        route = self._route(serial)
+        if route is None:
+            return True
+        try:
+            _, text = self._adb(serial, "shell", "settings get global http_proxy && echo {0} && {1}".format(
+                SECTION_MARK, ADDRESSES_COMMAND))
+            value, mark, addresses = text.partition(SECTION_MARK)
+            if not mark:
+                return False
+            if (value.strip().splitlines() or [""])[-1].strip() != route.address:
+                self.wifi.forget(serial)
+                log.info("device wifi, pc port %s: closed, the proxy on the device was taken off or replaced", route.port)
+                return True
+            self.wifi.follow(serial, route, addresses, lambda address: self._move_proxy(serial, address))
+            return True
+        except DeviceError as error:
+            log.debug("wifi device check skipped: %s", error.kind)
+            return False
 
     def reconnect_wifi(self, serial):
         if adb_over_network(serial):
@@ -180,6 +370,9 @@ class DeviceControl:
             with self.lock:
                 state = wifi_state(self._adb(serial, "shell", "dumpsys", "connectivity")[1])
             if state != "not_connected" or time.monotonic() >= deadline:
+                if state != "not_connected":
+                    with self.lock:
+                        self._follow_route(serial)
                 return state
             time.sleep(WIFI_POLL_SECONDS)
 
@@ -189,9 +382,13 @@ class DeviceControl:
             released = []
             for serial in self._ready_serials():
                 try:
-                    if self._proxy_value(serial).strip() != address:
+                    route = self._route(serial)
+                    value = self._proxy_value(serial).strip()
+                    if value != address and (route is None or value != route.address):
                         continue
                     self._disable(serial, port)
+                    self.released_via[serial] = VIA_USB if value == address else VIA_WIFI
+                    self._forget_route(serial)
                     released.append(serial)
                     log.info("device proxy released: pc port %s", self._known_port(serial, port) or port)
                 except DeviceError as error:
@@ -212,12 +409,19 @@ class DeviceControl:
                         continue
                     target = self._assign(serial, port)
                     previous_target = self._reverse_target(serial, port)
-                    with self._undone_on_failure(serial, port, address, previous, previous_target):
-                        self._enable(serial, port, target, address)
+                    if self.released_via.pop(serial, VIA_USB) == VIA_WIFI:
+                        phone, pc = self.wifi.locate(self._addresses(serial))
+                        self.wifi.require_access(pc)
+                        self._enable_wifi(serial, port, Route(phone, pc, target), previous, previous_target)
+                    else:
+                        with self._undone_on_failure(serial, port, address, previous, previous_target):
+                            self._enable(serial, port, target, address)
                     restored.append(serial)
                     log.info("device proxy restored: pc port %s", target)
                 except DeviceError as error:
                     log.info("device restore skipped: %s", error.kind)
+                except PermissionNeeded:
+                    log.info("device restore skipped: no firewall rule")
             return restored
 
     def _prepare(self):
@@ -309,6 +513,13 @@ class DeviceControl:
     def _set_proxy(self, serial, value):
         self._adb(serial, "shell", "settings", "put", "global", "http_proxy", value)
 
+    def _move_proxy(self, serial, address):
+        try:
+            self._set_proxy(serial, address)
+        except DeviceError:
+            if self._proxy_value(serial).strip() != address:
+                raise
+
     def _enable(self, serial, port, target, address):
         self._adb(serial, "reverse", "tcp:{0}".format(port), "tcp:{0}".format(target))
         self._set_proxy(serial, address)
@@ -318,15 +529,16 @@ class DeviceControl:
         try:
             yield
         except DeviceError as error:
-            if self._put_proxy_back(serial, address, previous):
+            undone = self._put_proxy_back(serial, address, previous)
+            if undone:
                 self._put_reverse_back(serial, port, previous_target)
                 outcome = "The device proxy is as it was before the call"
             else:
-                outcome = ("The device may still point to AgentProxy, so its adb reverse is not removed: once adb "
+                outcome = ("The device may still point to AgentProxy, so its way to this PC is not removed: once adb "
                            "answers, repeat device_proxy enable or run device_proxy disable")
                 if not device_is_proxy_off(previous) and previous.strip() != address:
                     outcome += ". The proxy before the call was {0}".format(previous.strip())
-            raise DeviceError("{0}. {1}".format(error, outcome), error.kind)
+            raise DeviceError("{0}. {1}".format(error, outcome), error.kind, undone)
 
     def _put_proxy_back(self, serial, address, previous):
         try:
@@ -348,15 +560,21 @@ class DeviceControl:
 
     def _disable(self, serial, port):
         self._set_proxy(serial, ":0")
+        self._remove_reverse(serial, port)
+
+    def _remove_reverse(self, serial, port):
         code, text = self._adb(serial, "reverse", "--remove", "tcp:{0}".format(port), check=False)
         if code != 0 and not any(marker in text.lower() for marker in NO_REVERSE_MARKERS):
-            raise DeviceError("the device proxy is off, but adb reverse --remove failed: {0}. Run adb reverse --list "
+            raise DeviceError("the device proxy is set as asked, but adb reverse --remove failed: {0}. Run adb reverse --list "
                               "and remove the leftover by hand".format(clean(text, ERROR_CHARS)),
                               "adb reverse --remove failed, exit code {0}".format(code))
 
     def _state(self, serial, port, target, address):
         value = self._proxy_value(serial)
         proxy = None if device_is_proxy_off(value) else value.strip()
+        route = self._route(serial)
+        if route is not None and proxy == route.address:
+            return self._wifi_state(serial, port, target, route), False
         reverse = self._reverse_active(serial, port, target)
         listening = self.is_listening()
         port_idle = (listening and self.ports is not None and target is not None
@@ -364,6 +582,7 @@ class DeviceControl:
         listening = listening and not port_idle
         return {
             "serial": serial,
+            "via": VIA_USB if proxy == address else None,
             "device_proxy": proxy,
             "expected_proxy": address,
             "pc_port": target,
@@ -372,12 +591,56 @@ class DeviceControl:
             "ready": proxy == address and reverse and listening,
         }, port_idle
 
+    def _wifi_state(self, serial, port, target, route):
+        addresses = self._addresses(serial)
+        is_open = self.wifi.routes.is_open(serial)
+        listening = self.is_listening() and is_open
+        leads_here, problem = self.wifi.way(route, addresses)
+        if problem is None and not is_open:
+            problem = self.wifi.routes.problem(serial)
+        return {
+            "serial": serial,
+            "via": VIA_WIFI,
+            "device_proxy": route.address,
+            "expected_proxy": route.address,
+            "pc_port": target,
+            "phone_address": route.phone,
+            "pc_address": route.pc,
+            "wifi_connected": bool(phone_networks(addresses)),
+            "wifi_problem": problem,
+            "reverse_active": self._reverse_active(serial, port, target),
+            "proxy_listening": listening,
+            "ready": listening and leads_here,
+        }
+
     @staticmethod
-    def _hint(action, state, port_idle):
+    def _wifi_hint(state):
+        if state["ready"] and state.get("reachable", True) is None:
+            return ("the device proxy points to this PC over Wi-Fi, but the device has no tool to test the way: do "
+                    "something in the app and run check_connection; " + LEAVING_NETWORK)
+        if state["ready"]:
+            return ("the device proxy points to this PC over Wi-Fi, turning Wi-Fi off really cuts the traffic; apps that "
+                    "read the proxy only at start need a restart; HTTPS needs the AgentProxy certificate on the device "
+                    "(agentproxy skill, connecting a device); " + LEAVING_NETWORK)
+        if not state["wifi_connected"]:
+            return ("Wi-Fi is off on the device or not connected: with the traffic over Wi-Fi its apps have no network "
+                    "now, as in a real outage; turn Wi-Fi on (svc wifi enable) or run device_proxy enable with via=usb")
+        if state["wifi_problem"]:
+            return state["wifi_problem"]
+        if not state["proxy_listening"]:
+            return ("the device points to this PC over Wi-Fi, but the proxy is not listening there, so the device has no "
+                    "connection: check proxy_status and read_log, run device_proxy enable or disable")
+        return ("the Wi-Fi address of the device or of this PC has changed: it is corrected by itself within a minute, or run "
+                "device_proxy enable now")
+
+    @classmethod
+    def _hint(cls, action, state, port_idle):
         if action == "disable":
             if state["device_proxy"]:
                 return "the device proxy is still set: check the device and repeat"
             return None
+        if state["via"] == VIA_WIFI:
+            return cls._wifi_hint(state)
         if state["ready"]:
             return ("the device proxy and adb reverse point to AgentProxy; apps that read the proxy only at start need "
                     "a restart; HTTPS needs the AgentProxy certificate on the device (agentproxy skill, connecting a "
@@ -389,6 +652,9 @@ class DeviceControl:
             return ("the device points to AgentProxy but the proxy is not listening, so the device has no "
                     "connection: check proxy_status and read_log, or run device_proxy disable")
         if state["device_proxy"] and state["device_proxy"] != state["expected_proxy"]:
+            if state["pc_port"] and state["device_proxy"].endswith(":{0}".format(state["pc_port"])):
+                return ("the device points to {0}, an earlier Wi-Fi address of AgentProxy: run device_proxy enable, or "
+                        "disable to give it its internet back".format(state["device_proxy"]))
             return "the device uses another proxy ({0}): run device_proxy enable to switch it to AgentProxy".format(
                 state["device_proxy"])
         if state["device_proxy"] and state["pc_port"] is None:

@@ -8,6 +8,7 @@ from . import VERSION, logs, paths
 from .claude import hooks, integration
 from .claude.jsonfile import JsonFileError
 from .dsh import integration as dsh_integration
+from .firewall import ALLOWED, Firewall, FirewallError
 from .opencode import integration as opencode_integration
 
 EXIT_OK = 0
@@ -119,6 +120,21 @@ def command_opencode(args):
     return EXIT_OK
 
 
+def command_firewall(args):
+    firewall = Firewall(paths.data_dir())
+    try:
+        if args.action == "remove":
+            removed = firewall.remove()
+            emit({"removed": removed})
+            return EXIT_OK if removed else EXIT_FAILED
+        state = firewall.request(again=True) if args.action == "allow" else firewall.view()
+    except FirewallError as error:
+        emit({"error": str(error)})
+        return EXIT_FAILED
+    emit({"firewall": state})
+    return EXIT_OK if state == ALLOWED else EXIT_FAILED
+
+
 def command_hook(args):
     env = integration.detect(use_cli=False)
     hook_input = read_hook_input()
@@ -147,12 +163,14 @@ def main(argv=None):
     dsh.add_argument("action", choices=["install", "uninstall", "refresh", "status"])
     opencode = sub.add_parser("opencode", help="OpenCode integration: MCP server, skill")
     opencode.add_argument("action", choices=["install", "uninstall", "refresh", "status"])
+    firewall = sub.add_parser("firewall", help="Windows Firewall rule that lets devices in over Wi-Fi")
+    firewall.add_argument("action", choices=["allow", "status", "remove"])
     hook = sub.add_parser("hook", help="entry point for Claude Code hooks")
     hook.add_argument("event", choices=["session-start"])
     args = parser.parse_args(argv)
     logs.setup(paths.ensure(paths.data_dir()), file_name="cli.log")
     handlers = {"status": command_status, "claude": command_claude, "dsh": command_dsh,
-                "opencode": command_opencode, "hook": command_hook}
+                "opencode": command_opencode, "firewall": command_firewall, "hook": command_hook}
     return handlers[args.command](args)
 
 

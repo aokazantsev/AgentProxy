@@ -6,7 +6,7 @@ namespace AgentProxy
     internal static class UninstallProfile
     {
         public const string ConfirmDetails =
-            "MCP-сервер, скилл и хуки Claude Code, MCP-сервер и скилл DeepSeek Harness и OpenCode, которые поставил AgentProxy, будут сняты; чужие хуки и настройки останутся. "
+            "MCP-сервер, скилл и хуки Claude Code, MCP-сервер и скилл DeepSeek Harness и OpenCode, которые поставил AgentProxy, и его правило брандмауэра будут сняты (для правила Windows спросит права администратора); чужие хуки и настройки останутся. "
             + "Удалятся история запросов, правила подмены и корневой сертификат прокси: после повторной установки сертификат на устройства придётся поставить заново.";
 
         public static void Remove(string installDirectory, List<string> problems)
@@ -22,6 +22,9 @@ namespace AgentProxy
                 UninstallLog.Append("claude fallback cleanup: " + (fallback ?? "done"));
                 if (fallback != null) problems.Add("интеграция с Claude Code снята не полностью: " + fallback);
             }
+            EngineCliResult firewall = EngineCli.Run(installDirectory, "firewall remove");
+            UninstallLog.Append("firewall remove: " + firewall.Describe());
+            if (!firewall.Succeeded) problems.Add("правило брандмауэра «AgentProxy Wi-Fi» не снято: удали его в «Мониторе брандмауэра Защитника Windows»");
             string dshState = Path.Combine(AppIdentity.DataDirectory, "dsh-integration.json");
             if (File.Exists(dshState))
             {

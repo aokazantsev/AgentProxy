@@ -8,6 +8,8 @@ log = logging.getLogger("agentproxy.guard")
 BLOCKED_MESSAGE = "AgentProxy: its own ports are not reachable through the proxy"
 OWN_PORT_MARK = "agentproxy_own_port"
 PROXIED_HEADER = "X-AgentProxy-Proxied"
+LOCAL_HOST = "127.0.0.1"
+STRANGER_MESSAGE = "AgentProxy: this port takes connections only from its own device"
 
 
 def is_loopback_address(address):
@@ -19,6 +21,23 @@ def is_loopback_address(address):
         return True
     mapped = getattr(ip, "ipv4_mapped", None)
     return mapped is not None and mapped.is_loopback
+
+
+class WifiGuard:
+    def __init__(self, routes, throttle):
+        self.routes = routes
+        self.throttle = throttle
+
+    def client_connected(self, client):
+        sockname = client.sockname
+        if sockname[0] == LOCAL_HOST or self.routes.admit(sockname, client.peername):
+            return
+        client.error = STRANGER_MESSAGE
+        if client.peername[0] == sockname[0]:
+            return
+        number = self.throttle.count(sockname[1])
+        if number:
+            log.warning("refused a connection from another device on pc port %s (%s)", sockname[1], number)
 
 
 class OwnPortsGuard:

@@ -209,7 +209,8 @@ def test_device_proxy_puts_the_network_back(device_engine):
         enable(engine, FIRST)
         network(engine, "offline")
         network(engine, "silent", SECOND)
-        assert api_post(engine["api_port"], "/api/device", {"action": action, "serial": FIRST})[0] == 200
+        way = {"via": "usb"} if action == "enable" else {}
+        assert api_post(engine["api_port"], "/api/device", {"action": action, "serial": FIRST, **way})[0] == 200
         assert states(engine) == {SECOND: "silent"}
     assert first == enable(engine, FIRST)
 

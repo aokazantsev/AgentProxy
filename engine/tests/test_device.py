@@ -197,7 +197,7 @@ def test_reverse_stays_while_the_device_may_point_to_the_engine():
             return 1, "Permission denied"
         return answer(command)
     adb.answer = refuse_put_back
-    with pytest.raises(DeviceError, match="may still point to AgentProxy, so its adb reverse is not removed"):
+    with pytest.raises(DeviceError, match="may still point to AgentProxy, so its way to this PC is not removed"):
         control(adb).apply("enable", None)
     assert adb.proxy["emu-1"] == "127.0.0.1:8890" and adb.reverse["emu-1"] == [8890]
 
@@ -213,7 +213,7 @@ def test_reverse_stays_when_the_device_stops_answering(before, named):
             raise DeviceError("adb did not answer within 15 s", "adb timed out")
         return read(command)
     adb.answer = silent_after_put
-    with pytest.raises(DeviceError, match="adb reverse is not removed") as refused:
+    with pytest.raises(DeviceError, match="way to this PC is not removed") as refused:
         control(adb).apply("enable", None)
     assert str(refused.value).endswith("The proxy before the call was " + before) == named
     assert ("before the call" in str(refused.value)) == named
@@ -223,7 +223,7 @@ def test_reverse_stays_when_the_device_stops_answering(before, named):
 def test_device_already_routed_keeps_the_reverse_after_a_timeout():
     adb = StuckAdb(["shell settings put", ALWAYS])
     adb.proxy["emu-1"] = "127.0.0.1:8890"
-    with pytest.raises(DeviceError, match="adb reverse is not removed") as refused:
+    with pytest.raises(DeviceError, match="way to this PC is not removed") as refused:
         control(adb).apply("enable", None)
     assert "before the call" not in str(refused.value)
     assert adb.proxy["emu-1"] == "127.0.0.1:8890" and adb.reverse["emu-1"] == [8890]
@@ -402,7 +402,7 @@ def test_tool_runs_through_service_and_logs_without_secrets(service, caplog):
         answer = asyncio.run(call_tool(service, "device_proxy", {"action": "enable"}))
     assert answer["ready"] is True
     lines = [record.getMessage() for record in caplog.records if record.name == "agentproxy.device"]
-    assert lines == ["device proxy enable: proxy agentproxy, reverse on, pc port 18890"]
+    assert lines == ["device proxy enable: proxy agentproxy, via usb, reverse on, pc port 18890"]
 
 
 def test_tool_errors_are_tool_errors_and_logged(service, caplog):
@@ -480,7 +480,7 @@ def test_journal_names_offline_device_and_foreign_proxy_without_ids(service, cap
         asyncio.run(call_tool(service, "device_proxy", {"action": "enable"}))
     journal = "\n".join(record.getMessage() for record in caplog.records)
     assert "device_proxy refused: device offline" in journal
-    assert "device proxy enable: proxy other, reverse on" in journal
+    assert "device proxy enable: proxy other, via none, reverse on" in journal
     assert "S-1" not in journal and "10.0.0.5" not in journal
 
 
@@ -548,7 +548,7 @@ def test_status_is_not_logged_and_disable_line_has_its_format(caplog):
         tool.apply("enable", None)
         tool.apply("disable", None)
     lines = [record.getMessage() for record in caplog.records if record.name == "agentproxy.device"]
-    assert lines[-1] == "device proxy disable: proxy off, reverse off, pc port 8890"
+    assert lines[-1] == "device proxy disable: proxy off, via none, reverse off, pc port 8890"
 
 
 def api_calls(service, adb, requests):

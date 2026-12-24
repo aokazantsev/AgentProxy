@@ -384,6 +384,13 @@ namespace AgentProxy.Tests
             Equal(4, counted.ToolCalls["list_flows"], "list_flows calls");
             Equal(0, status.ToolCalls.Count, "no tool calls field");
             Equal<string>(null, status.Paused, "not paused");
+            Equal(true, EngineStatus.Parse("{\"device_wifi\":{\"firewall\":\"missing\"}}").WifiNeedsPermission, "no firewall rule");
+            Equal(true, EngineStatus.Parse("{\"device_wifi\":{\"firewall\":\"declined\"}}").WifiNeedsPermission, "firewall prompt declined");
+            foreach (string state in new[] { "\"allowed\"", "\"blocked\"", "null" })
+            {
+                Equal(false, EngineStatus.Parse("{\"device_wifi\":{\"firewall\":" + state + "}}").WifiNeedsPermission, "firewall " + state);
+            }
+            Equal(false, EngineStatus.Parse("{}").WifiNeedsPermission, "status without wifi");
             Equal("charles", EngineStatus.Parse("{\"proxy\":{\"running\":false,\"paused\":\"charles\"}}").Paused, "paused for charles");
             Equal<string>(null, EngineStatus.Parse("{\"proxy\":{\"running\":true,\"paused\":null}}").Paused, "paused null");
         }

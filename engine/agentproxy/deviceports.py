@@ -163,11 +163,14 @@ class DeviceListeners:
         raise DevicePortError("the proxy did not start listening on port {0} for the device: read_log shows why; "
                               "restarting the engine opens it again".format(port))
 
+    def publish(self):
+        self.loop.call_soon_threadsafe(self.set_ports, sorted(self.active))
+
     def _listen(self, port):
         assigned = set(self.ports.ports())
         if assigned != self.active:
             self.active = assigned
-            self.loop.call_soon_threadsafe(self.set_ports, sorted(self.active))
+            self.publish()
         if self.is_paused():
             return True
         deadline = time.monotonic() + self.wait

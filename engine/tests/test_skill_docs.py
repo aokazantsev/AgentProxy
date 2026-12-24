@@ -8,7 +8,7 @@ from agentproxy.service import FLOW_KINDS, RULE_PROPERTIES, RULES_REFERENCE, TOO
 
 ENGINE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "agentproxy")
 CLAUDE_DIR = os.path.join(ENGINE_DIR, "skill")
-SKILL_MAX_CHARS = 11300
+SKILL_MAX_CHARS = 12000
 RULES_MAX_CHARS = 14300
 COPY_WINDOW_WORDS = 6
 ANSWER_FIELDS = {
@@ -17,7 +17,7 @@ ANSWER_FIELDS = {
     "cutter.py": ("cut_after_bytes",),
     "service.py": ("history_matches", "hint", "counts", "events_before", "last_seq", "closed", "note", "paused",
                    "device_ports"),
-    "device.py": ("pc_port",),
+    "device.py": ("pc_port", "via"),
     "rules.py": ("problem",),
     "bodies.py": ("truncated",),
     "settings.py": ("max_body_bytes",),

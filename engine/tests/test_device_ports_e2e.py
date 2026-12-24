@@ -109,12 +109,12 @@ def test_two_devices_on_their_ports_are_kept_apart(device_engine):
     engine = device_engine
     status = api_get(engine["api_port"], "/api/status")[1]
     assert status["proxy"]["device_ports"] == {SECOND: engine["second_port"]}
-    code, enabled = api_post(engine["api_port"], "/api/device", {"action": "enable", "serial": FIRST})
+    code, enabled = api_post(engine["api_port"], "/api/device", {"action": "enable", "serial": FIRST, "via": "usb"})
     assert code == 200, enabled
     first_port = enabled["pc_port"]
     assert enabled["ready"] is True and first_port not in (engine["proxy_port"], engine["api_port"],
                                                             engine["second_port"])
-    code, second = api_post(engine["api_port"], "/api/device", {"action": "enable", "serial": SECOND})
+    code, second = api_post(engine["api_port"], "/api/device", {"action": "enable", "serial": SECOND, "via": "usb"})
     assert code == 200 and second["pc_port"] == engine["second_port"] and second["ready"] is True
 
     target = start_server()
@@ -143,7 +143,7 @@ def test_two_devices_on_their_ports_are_kept_apart(device_engine):
 
 
 def enable(engine, serial):
-    code, answer = api_post(engine["api_port"], "/api/device", {"action": "enable", "serial": serial})
+    code, answer = api_post(engine["api_port"], "/api/device", {"action": "enable", "serial": serial, "via": "usb"})
     assert code == 200 and answer["ready"] is True, answer
     return answer["pc_port"]
 

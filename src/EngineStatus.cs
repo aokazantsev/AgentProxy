@@ -13,10 +13,16 @@ namespace AgentProxy
 
         public bool ProxyRunning;
         public string Paused;
+        public string Firewall;
         public int Flows;
         public int Rules;
         public int RulesEnabled;
         public readonly Dictionary<string, int> ToolCalls = new Dictionary<string, int>();
+
+        public bool WifiNeedsPermission
+        {
+            get { return Firewall == "missing" || Firewall == "declined"; }
+        }
 
         public static EngineStatus Parse(string json)
         {
@@ -44,6 +50,12 @@ namespace AgentProxy
                 if (proxy != null && proxy.TryGetValue("running", out running) && running is bool) status.ProxyRunning = (bool)running;
                 object paused;
                 if (proxy != null && proxy.TryGetValue("paused", out paused)) status.Paused = paused as string;
+            }
+            if (data.TryGetValue("device_wifi", out value))
+            {
+                var wifi = value as Dictionary<string, object>;
+                object firewall;
+                if (wifi != null && wifi.TryGetValue("firewall", out firewall)) status.Firewall = firewall as string;
             }
             if (data.TryGetValue("rules", out value))
             {
